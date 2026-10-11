@@ -2154,7 +2154,12 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // tests with a message blaming the discontinued upstream key — green,
     // silent, and wrong for months. A probe that cannot tell "no LLM" from
     // "I could not ask" is not a probe.
-    const body = JSON.stringify({ message: 'ping', conversation_key: `probe-${process.pid}` })
+    // One conversation per run. The key was `probe-${process.pid}`, meant
+    // per worker, but the e2e container starts with the same pid every time:
+    // probe-31 had grown to 235 rows in testing and 273 in staging, so every
+    // gate's ping first overflowed the 1.7B's window and paid for a rolling
+    // summary of months of earlier pings, inside this probe's 90s budget.
+    const body = JSON.stringify({ message: 'ping', conversation_key: `probe-${RUN_ID}-${process.pid}` })
     const res = await new Promise((resolve, reject) => {
       const req = https.request({
         hostname: u.hostname,
