@@ -71,7 +71,10 @@ async function settled(request, token, postId) {
 
 async function personaPage(browser, token) {
   const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
-  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...proxy })
+  // An empty storage state: Playwright applies the project's saved login
+  // (auth.json) to every context it creates, so "anonymous" has to say so.
+  const anonymous = token ? {} : { storageState: { cookies: [], origins: [] } }
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...proxy, ...anonymous })
   if (token) await ctx.addInitScript((t) => { globalThis.__FONTEM_BOOTSTRAP_TOKEN__ = t }, token)
   return { ctx, pg: await ctx.newPage() }
 }
