@@ -13,6 +13,10 @@
  *   DISC-04 — a post the check is unsure about is held: its author sees it,
  *             nobody else does, and the author can remove it.
  *   DISC-05 — a blocked post tells its author why and pauses them.
+ *   DISC-06 — a photo on a post waits for a moderator: its author sees it
+ *             marked as waiting, nobody else sees it.
+ *   DISC-07 — starting a discussion follows it, and the author's list counts
+ *             what others posted since they last looked.
  *
  * DISC-05 has two honest branches. A block starts a cooldown that lengthens
  * over a week (15 min, 2 h, 24 h) and no e2e account can be a moderator to
@@ -31,6 +35,11 @@ const GRANT = 'Q7447902'
 const RUN = String(Date.now())
 const PW = process.env.PERSONA_PASSWORD || 'TestPass123!'
 const CHECKED = 60_000
+// A 2×2 JPEG. The upload pipeline re-encodes whatever it is given.
+const JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////'
+  + '////////////////////wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/'
+  + '2gAIAQEAAD8AN//Z', 'base64')
 
 async function login(request, email) {
   let res
@@ -71,11 +80,15 @@ test.describe('Discussions', () => {
   test.describe.configure({ mode: 'serial' })
   test.setTimeout(150_000)
 
-  const made = { thread: null, posts: [] }
+  const made = { thread: null, posts: [], viewerPosts: [] }
 
   test.afterAll(async ({ request }) => {
     const author = await bootstrapToken()
     for (const id of made.posts) await api(request, author, 'DELETE', `/discussions/posts/${id}`)
+    if (made.viewerPosts.length) {
+      const viewer = await login(request, 'permui-viewer@example.com')
+      for (const id of made.viewerPosts) await api(request, viewer, 'DELETE', `/discussions/posts/${id}`)
+    }
     if (made.thread) {
       const t = (await api(request, author, 'GET', `/discussions/${made.thread}`)).body
       const opening = t?.posts?.find((p) => p.is_opening)
@@ -165,6 +178,45 @@ test.describe('Discussions', () => {
 
     const removed = await api(request, author, 'DELETE', `/discussions/posts/${posted.body.id}`)
     expect(removed.body.status).toBe('removed')
+  })
+
+  test('DISC-06: a photo waits for a moderator', async ({ request }) => {
+    test.skip(!made.thread, 'needs DISC-02')
+    const author = await bootstrapToken()
+    const thread = (await api(request, author, 'GET', `/discussions/${made.thread}`)).body
+    const opening = thread.posts.find((p) => p.is_opening)
+    const res = await request.post(`/capi/discussions/posts/${opening.id}/photos`, {
+      headers: { Authorization: `Bearer ${author}` },
+      multipart: { file: { name: 'site.jpg', mimeType: 'image/jpeg', buffer: JPEG }, caption: 'e2e' },
+    })
+    expect(res.status(), await res.text()).toBe(201)
+    const photo = await res.json()
+    expect(photo.status).toBe('pending')
+
+    const mine = (await api(request, author, 'GET', `/discussions/${made.thread}`)).body
+    expect(mine.posts.find((p) => p.is_opening).photos.map((p) => p.status)).toEqual(['pending'])
+    const anyone = (await api(request, null, 'GET', `/discussions/${made.thread}`)).body
+    expect(anyone.posts.find((p) => p.is_opening).photos).toEqual([])
+
+    const removed = await api(request, author, 'DELETE', `/discussions/photos/${photo.id}`)
+    expect(removed.body.status).toBe('removed')
+  })
+
+  test('DISC-07: starting a discussion follows it, and the list counts what is new', async ({ request }) => {
+    test.skip(!made.thread, 'needs DISC-02')
+    const author = await bootstrapToken()
+    const viewer = await login(request, 'permui-viewer@example.com')
+    // The author opens the thread: nothing is new to them now.
+    await api(request, author, 'GET', `/discussions/${made.thread}`)
+    const posted = await api(request, viewer, 'POST', `/discussions/${made.thread}/posts`,
+      { body: 'Following this one. (e2e)' })
+    expect(posted.status).toBe(201)
+    made.viewerPosts.push(posted.body.id)
+    expect((await settled(request, viewer, posted.body.id)).status).toBe('published')
+
+    const list = (await api(request, author, 'GET', '/discussions/following?limit=50')).body
+    const entry = list.items.find((d) => d.id === made.thread)
+    expect(entry?.new_posts).toBeGreaterThanOrEqual(1)
   })
 
   test('DISC-05: a blocked post says why and pauses its author', async ({ browser, request }) => {
