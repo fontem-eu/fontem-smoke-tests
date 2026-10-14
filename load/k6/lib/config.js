@@ -5,8 +5,19 @@ import { SharedArray } from 'k6/data'
 export const BASE = __ENV.BASE_URL || 'https://fontem.staging.void42.internal'
 export const PASSWORD = __ENV.LOADTEST_PASSWORD || 'LoadTest-2026!'
 
+// Pointed at a web pod from inside the cluster (BASE_URL=http://fontem-web...),
+// the requests still need the public host name, and each simulated visitor
+// needs an address of their own: nginx and community-api key their per-IP
+// limits on X-Forwarded-For, and one load generator would otherwise be one
+// visitor capped at 10 requests a second. The addresses come from
+// 198.18.0.0/15, the range set aside for benchmarking, so no real visitor's
+// address appears in the logs (and the geo endpoints answer "unknown").
+export const HOST = __ENV.HOST_HEADER || ''
+export const SPOOF_XFF = __ENV.SPOOF_XFF === '1'
+
 // Real ids gathered from the target by data/gather_ids.py.
-const IDS = new SharedArray('ids', () => [JSON.parse(open('../../data/ids-staging.json'))])
+const IDS_FILE = __ENV.IDS_FILE || 'ids-staging.json'
+const IDS = new SharedArray('ids', () => [JSON.parse(open(`../../data/${IDS_FILE}`))])
 export const ids = IDS[0]
 
 export const SOCIAL_ACCOUNTS = Array.from({ length: 30 }, (_, i) =>

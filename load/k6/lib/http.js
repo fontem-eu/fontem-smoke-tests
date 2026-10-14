@@ -3,7 +3,7 @@
 import http from 'k6/http'
 import { check } from 'k6'
 import { Counter, Trend } from 'k6/metrics'
-import { BASE, PASSWORD } from './config.js'
+import { BASE, HOST, PASSWORD, SPOOF_XFF } from './config.js'
 
 export const serverErrors = new Counter('server_errors')        // 5xx and timeouts
 export const throttled = new Counter('throttled')               // 429
@@ -19,11 +19,25 @@ http.setResponseCallback(http.expectedStatuses({ min: 200, max: 399 }, 404, 409,
 // it expects, not a failure.
 export const ANONYMOUS_OK = http.expectedStatuses({ min: 200, max: 399 }, 401)
 
+// A browser asks for compressed responses; k6 decompresses them, and
+// data_received counts what crossed the wire.
+const BROWSER_HEADERS = { 'Accept-Encoding': 'gzip, br' }
+
+/** This VU's address when SPOOF_XFF is on: one per simulated visitor. */
+function visitorAddress() {
+  return `198.${18 + ((__VU >> 16) & 1)}.${(__VU >> 8) & 255}.${__VU & 255}`
+}
+
 export function params(name, token, extra = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(extra.headers || {}) }
+  const headers = { 'Content-Type': 'application/json', ...BROWSER_HEADERS, ...(extra.headers || {}) }
   if (token) headers.Authorization = `Bearer ${token}`
+  if (HOST) headers.Host = HOST
+  if (SPOOF_XFF) headers['X-Forwarded-For'] = visitorAddress()
   const out = { headers, tags: { name, ...(extra.tags || {}) }, timeout: extra.timeout || '60s' }
   if (extra.responseCallback) out.responseCallback = extra.responseCallback
+  // Static files are counted, not kept: hundreds of VUs holding a 3 MB
+  // bundle each would measure k6's memory rather than the platform.
+  if (extra.discardBody) out.responseType = 'none'
   return out
 }
 
