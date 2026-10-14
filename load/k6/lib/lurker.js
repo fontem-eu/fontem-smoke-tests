@@ -127,7 +127,7 @@ const PAGES = [
   }],
   ['discussions', 3, (L) => [[`/capi/discussions/recent?limit=20&offset=0&lang=${L}`, 'discussions recent']]],
   ['discussion thread', 3, (L, data) => {
-    const r = http.get(`${BASE}/capi/discussions/recent?limit=20&lang=${L}`, params('discussions recent'))
+    const r = http.get(`${BASE}/capi/discussions/recent?limit=20&lang=${L}`, params('discussions recent', null, { keepBody: true }))
     record(r)
     const items = r.status === 200 ? r.json('items') || [] : []
     return items.length ? [[`/capi/discussions/${pick(items).id}?lang=${L}`, 'discussions thread']] : []
@@ -140,7 +140,7 @@ const PAGES = [
     const { code, levels } = pick(data.datasets)
     const first = http.batch([
       ['GET', `${BASE}/api/atlas/datasets?lang=${L}`, null, params('atlas datasets')],
-      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/slice-stats?lang=${L}`, null, params('atlas slice stats')],
+      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/slice-stats?lang=${L}`, null, params('atlas slice stats', null, { keepBody: true })],
       ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/availability?lang=${L}`, null, params('atlas availability')],
     ])
     first.forEach(record)
