@@ -162,23 +162,34 @@ const PAGES = [
   ]],
 ]
 
-const TOTAL = PAGES.reduce((n, p) => n + p[1], 0)
 function choosePage() {
-  let r = Math.random() * TOTAL // NOSONAR: load-test choices, not security
-  for (const p of PAGES) {
+  const total = ACTIVE.reduce((n, p) => n + p[1], 0)
+  let r = Math.random() * total // NOSONAR: load-test choices, not security
+  for (const p of ACTIVE) {
     r -= p[1]
     if (r < 0) return p
   }
-  return PAGES[0]
+  return ACTIVE[0]
 }
 
 // Per VU: where this visitor is in their visit.
 let clicksLeft = 0
 let lang = 'en'
 
-function coldLoad() {
+// Pages left out of a run: EXCLUDE_PAGES="data quality,map".
+const EXCLUDED = new Set((__ENV.EXCLUDE_PAGES || '').split(',').map((s) => s.trim()).filter(Boolean))
+const ACTIVE = PAGES.filter((p) => !EXCLUDED.has(p[0]))
+
+function coldLoad(data) {
   lang = pick(LANGS)
   clicksLeft = 6 + Math.floor(Math.random() * 10) // NOSONAR: load-test choices, not security
+  // A newcomer's browser first downloads the app itself: index.html and the
+  // scripts and styles it names (SHELL_ASSETS=1). Most of a first visit's
+  // bytes are these.
+  if (data.shellAssets && data.shellAssets.length) {
+    page('app download', [['/', 'index.html', { discardBody: true }],
+      ...data.shellAssets.map((a) => [a, 'app assets', { discardBody: true }])])
+  }
   // The shell, before the landing page: session refresh (anonymous: 401),
   // the assistant's history probe (401), the one-off language hint.
   page('shell', [
@@ -189,7 +200,7 @@ function coldLoad() {
 }
 
 export function lurker(data) {
-  if (clicksLeft <= 0) coldLoad()
+  if (clicksLeft <= 0) coldLoad(data)
   const [name, , build] = choosePage()
   const requests = build(lang, data)
   if (requests.length) page(name, requests)

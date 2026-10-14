@@ -37,7 +37,35 @@ python3 ../analyze.py steady.csv                   # per request, per page, per 
 python3 ../data/cleanup.py                         # remove what the social users posted
 ```
 
-`BASE_URL` selects another environment, which must be a non-production one.
+`BASE_URL` selects another environment. The mixed profiles sign in and
+write, so they run against non-production environments only.
+
+### Readers only, against production (`PROFILE=capacity`)
+
+The one run that may touch production: lurkers only, anonymous, read-only,
+in steps of 50, 100, 200, 300, 400, 600, 800 and 1000 readers, 3 minutes
+each (`CAP=` stops lower, `STEPS=`/`HOLD=` override). It stops itself once a
+fifth of requests fail. Run it from a pod inside the cluster, aimed at the
+web Service. Each simulated reader then sends its own `X-Forwarded-For`
+(from 198.18.0.0/15), so the per-address limits apply per reader as they do
+for real visitors, without changing any production limit. Through the public
+URL that's impossible: Traefik replaces the header, and one load generator
+is one visitor capped at 10 requests a second.
+
+```bash
+python3 load/data/gather_ids.py https://fontem.eu ids-prod.json   # public searches, paced
+# in a pod on a dev node (k6 image), with load/k6 and load/data copied in:
+PROFILE=capacity BASE_URL=http://fontem-web.fontem-prod.svc.cluster.local \
+  HOST_HEADER=fontem.eu SPOOF_XFF=1 SHELL_ASSETS=1 IDS_FILE=ids-prod.json \
+  EXCLUDE_PAGES="data quality" k6 run --out csv=/tmp/cap.csv.gz main.js
+NAMESPACES=fontem-prod KUBECONFIG=... ./monitor.sh prod.tsv 2400
+python3 load/analyze.py cap.csv.gz    # per-minute users, page p50/p95, fail %, Mbit/s
+```
+
+`SHELL_ASSETS=1` makes every new visitor download the app (index.html and
+the scripts and styles it names), which is most of a first visit's bytes.
+Traffic from inside the cluster never crosses the bastion and tunnel, so
+measure that path separately (see the 2026-10-14 notes in the PR).
 Staging's rate limits are raised for automation (`rateLimit` and
 `rateLimitMultiplier` in gitops), so one load generator can stand in for 100
 people. Production limits each IP to 10 req/s sustained (30 burst).
