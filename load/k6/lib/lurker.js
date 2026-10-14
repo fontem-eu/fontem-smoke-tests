@@ -132,23 +132,27 @@ const PAGES = [
     const items = r.status === 200 ? r.json('items') || [] : []
     return items.length ? [[`/capi/discussions/${pick(items).id}?lang=${L}`, 'discussions thread']] : []
   }],
-  // The Atlas since fontem-web#650: the catalogue, the dataset's slices and
-  // coverage, then ONE slice's series at a level the dataset has, and the
-  // boundaries once. (Before, the page pulled the whole dataset, 2-3 times.)
+  // The Atlas since fontem-web#652: the catalogue and the richest 500
+  // slices the dataset has at the chosen level; then ONE slice's series,
+  // its coverage at that level, and the boundaries once.
   ['map', 2, (L, data) => {
     if (!data.datasets.length) return [[`/api/atlas/datasets?lang=${L}`, 'atlas datasets']]
     const { code, levels } = pick(data.datasets)
+    const level = pick(levels && levels.length ? levels : [0])
     const first = http.batch([
       ['GET', `${BASE}/api/atlas/datasets?lang=${L}`, null, params('atlas datasets')],
-      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/slice-stats?lang=${L}`, null, params('atlas slice stats', null, { keepBody: true })],
-      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/availability?lang=${L}`, null, params('atlas availability')],
+      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/slice-stats?nuts_level=${level}&limit=500&lang=${L}`,
+        null, params('atlas slice stats', null, { keepBody: true })],
     ])
     first.forEach(record)
     const slices = first[1].status === 200 ? first[1].json() || [] : []
-    const level = pick(levels && levels.length ? levels : [0])
-    const dims = slices.length ? `&dimensions=${enc(JSON.stringify(slices[0].dimensions || {}))}` : ''
+    if (!slices.length) {
+      return [[`/api/geo/nuts-boundaries?level=${level}&lang=${L}`, 'nuts boundaries']]
+    }
+    const dims = enc(JSON.stringify(slices[0].dimensions || {}))
     return [
-      [`/api/atlas/series?dataset=${enc(code)}&nuts_level=${level}${dims}&lang=${L}`, 'atlas series'],
+      [`/api/atlas/series?dataset=${enc(code)}&nuts_level=${level}&dimensions=${dims}&lang=${L}`, 'atlas series'],
+      [`/api/atlas/datasets/${enc(code)}/availability?nuts_level=${level}&dimensions=${dims}&lang=${L}`, 'atlas availability'],
       [`/api/geo/nuts-boundaries?level=${level}&lang=${L}`, 'nuts boundaries'],
     ]
   }],
