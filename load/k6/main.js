@@ -62,6 +62,10 @@ export const options = PROFILE === 'capacity' ? {
   ...CAPACITY,
   summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   insecureSkipTLSVerify: true,
+  // Readers only look; the script reads a handful of answers (keepBody).
+  // Holding every body (an Atlas availability list runs to tens of MB)
+  // OOM-killed the generator at 50 readers.
+  discardResponseBodies: true,
 } : {
   scenarios: {
     lurkers: scenario('lurkerFlow', 80),
@@ -86,7 +90,7 @@ export const options = PROFILE === 'capacity' ? {
 
 // Once, before the users arrive: ids only the target can give.
 export function setup() {
-  const fetch = (path) => http.get(BASE + path, params('setup', null, { timeout: '120s' }))
+  const fetch = (path) => http.get(BASE + path, params('setup', null, { timeout: '120s', keepBody: true }))
   const get = (path) => {
     const r = fetch(path)
     return r.status === 200 ? r.json() : null

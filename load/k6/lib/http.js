@@ -38,6 +38,9 @@ export function params(name, token, extra = {}) {
   // Static files are counted, not kept: hundreds of VUs holding a 3 MB
   // bundle each would measure k6's memory rather than the platform.
   if (extra.discardBody) out.responseType = 'none'
+  // The capacity profile discards every body by default (see main.js);
+  // the few requests whose answer the script reads ask to keep theirs.
+  if (extra.keepBody) out.responseType = 'text'
   return out
 }
 
