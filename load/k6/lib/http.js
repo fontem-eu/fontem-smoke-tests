@@ -55,9 +55,9 @@ export function post(path, body, name, token, extra) {
   return record(http.post(BASE + path, JSON.stringify(body), params(name, token, extra)))
 }
 
-/** A page view: the requests the browser fires when the page opens, together. */
-export function page(name, requests) {
-  const started = Date.now()
+/** A page view: the requests the browser fires when the page opens, together.
+ *  `started` lets a page that needs a first round trip (the Atlas) count it. */
+export function page(name, requests, started = Date.now()) {
   const responses = http.batch(requests.map(([path, rname, extra]) => ['GET', BASE + path, null, params(rname, null, extra)]))
   responses.forEach(record)
   pageTime.add(Date.now() - started, { page: name })
