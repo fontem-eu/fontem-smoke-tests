@@ -102,7 +102,9 @@ export function setup() {
   }
   return {
     stories: list(stories).map((s) => s.id).filter(Boolean),
-    datasets: list(datasets).map((d) => d.code || d.dataset_code || d.id).filter(Boolean),
+    datasets: list(datasets)
+      .map((d) => ({ code: d.code || d.dataset_code || d.id, levels: d.nuts_levels || [] }))
+      .filter((d) => d.code),
     shellAssets,
   }
 }

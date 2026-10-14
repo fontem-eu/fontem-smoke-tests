@@ -132,17 +132,23 @@ const PAGES = [
     const items = r.status === 200 ? r.json('items') || [] : []
     return items.length ? [[`/capi/discussions/${pick(items).id}?lang=${L}`, 'discussions thread']] : []
   }],
+  // The Atlas since fontem-web#650: the catalogue, the dataset's slices and
+  // coverage, then ONE slice's series at a level the dataset has, and the
+  // boundaries once. (Before, the page pulled the whole dataset, 2-3 times.)
   ['map', 2, (L, data) => {
     if (!data.datasets.length) return [[`/api/atlas/datasets?lang=${L}`, 'atlas datasets']]
-    const code = pick(data.datasets)
-    const level = pick([0, 1, 2])
+    const { code, levels } = pick(data.datasets)
+    const first = http.batch([
+      ['GET', `${BASE}/api/atlas/datasets?lang=${L}`, null, params('atlas datasets')],
+      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/slice-stats?lang=${L}`, null, params('atlas slice stats')],
+      ['GET', `${BASE}/api/atlas/datasets/${enc(code)}/availability?lang=${L}`, null, params('atlas availability')],
+    ])
+    first.forEach(record)
+    const slices = first[1].status === 200 ? first[1].json() || [] : []
+    const level = pick(levels && levels.length ? levels : [0])
+    const dims = slices.length ? `&dimensions=${enc(JSON.stringify(slices[0].dimensions || {}))}` : ''
     return [
-      [`/api/atlas/datasets?lang=${L}`, 'atlas datasets'],
-      [`/api/atlas/series?dataset=${enc(code)}&nuts_level=${level}&lang=${L}`, 'atlas series'],
-      [`/api/atlas/series?dataset=${enc(code)}&nuts_level=${level}&lang=${L}`, 'atlas series'],
-      [`/api/atlas/datasets/${enc(code)}/slice-stats?lang=${L}`, 'atlas slice stats'],
-      [`/api/atlas/datasets/${enc(code)}/availability?lang=${L}`, 'atlas availability'],
-      [`/api/geo/nuts-boundaries?level=${level}&lang=${L}`, 'nuts boundaries'],
+      [`/api/atlas/series?dataset=${enc(code)}&nuts_level=${level}${dims}&lang=${L}`, 'atlas series'],
       [`/api/geo/nuts-boundaries?level=${level}&lang=${L}`, 'nuts boundaries'],
     ]
   }],
@@ -202,8 +208,9 @@ function coldLoad(data) {
 export function lurker(data) {
   if (clicksLeft <= 0) coldLoad(data)
   const [name, , build] = choosePage()
+  const started = Date.now()
   const requests = build(lang, data)
-  if (requests.length) page(name, requests)
+  if (requests.length) page(name, requests, started)
   clicksLeft -= 1
   sleep(think(5))
 }
