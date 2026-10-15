@@ -137,6 +137,11 @@ spec:
               valueFrom: { secretKeyRef: { name: gmr-smoke-creds, key: email } }
             - name: TEST_PASSWORD
               valueFrom: { secretKeyRef: { name: gmr-smoke-creds, key: password } }
+            # The e2e mailbox, over this namespace's community-api service
+            # (the public host answers 404 for it). password-reset.spec.js
+            # reads the mail it triggers here and follows the links.
+            - name: MAIL_MOCK_URL
+              value: "http://fontem-community-api:8001/mock-mail"
           resources:
             # Chromium compiling a ~40MB DuckDB wasm plus the app itself is
             # CPU-bound; at 250m the ARTICLE tests starved and flaked. The
