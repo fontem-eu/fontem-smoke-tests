@@ -216,17 +216,19 @@ test('RESET-05: an unknown address gets the same answer, and no mail', async ({ 
 test('RESET-06: an account is sent at most three reset links a day', async ({ request }) => {
   // RESET-01 and RESET-03 each had a link sent: this is the third, and the
   // last one today.
-  let after = nowMinus(5)
+  const after = nowMinus(5)
   expect((await request.post('/capi/auth/forgot', { data: { email: ACCOUNT } })).status()).toBe(200)
   resetLink = linkIn(await awaitMail(ACCOUNT, RESET_SUBJECT, after), '/reset-password')
 
-  // The fourth gets the same answer, and nothing is sent.
-  after = nowMinus(1)
+  // The fourth gets the same answer, and nothing is sent: the account is
+  // this run's own, so every reset mail it ever had is one of these. (Not
+  // a time window — the mailbox's clock and this one can disagree by more
+  // than the gap between the third request and the fourth.)
   const fourth = await request.post('/capi/auth/forgot', { data: { email: ACCOUNT } })
   expect(fourth.status()).toBe(200)
   expect(await fourth.json()).toEqual({ ok: true })
   await new Promise((resolve) => { setTimeout(resolve, 3_000) })
-  expect(await mailFor(ACCOUNT, RESET_SUBJECT, after)).toHaveLength(0)
+  expect(await mailFor(ACCOUNT, RESET_SUBJECT, new Date(0).toISOString())).toHaveLength(3)
 })
 
 test('RESET-07: a password over 72 bytes is refused, and the link survives it', async ({ browser }) => {
