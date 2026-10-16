@@ -16,20 +16,25 @@
  *   RESET-04 — after a reset the previous password is refused, the new one
  *              works.
  *   RESET-05 — an unknown address gets the same answer, and no mail.
+ *   RESET-06 — an account is sent at most three links a day: the fourth
+ *              request is answered the same and sends nothing.
+ *   RESET-07 — a password bcrypt cannot take (over 72 bytes) is refused
+ *              with a message, and the link still works afterwards.
  *   VERIFY-01 — registering sends a confirmation mail whose link confirms
  *               the address.
  *
- * One stable account is recovered on every run (registered once, then its
- * password replaced each time), and VERIFY-01 deletes the account it
- * registers, so runs do not accumulate users. The recovered account's
- * password is never needed in advance: recovery is the point.
+ * Each run recovers an account of its own, registered in RESET-01 and
+ * deleted when the run ends, as VERIFY-01 does with the one it registers:
+ * runs leave no users behind, and none of them eats into another's quota
+ * (three links a day per account would otherwise stop the gate on the
+ * second run of the day).
  */
 import { test, expect } from './baseTest.js'
 import { request as playwrightRequest } from '@playwright/test'
 
 const MAILBOX = process.env.MAIL_MOCK_URL
-const ACCOUNT = 'password-reset-e2e@example.com'
 const RUN = String(Date.now())
+const ACCOUNT = `password-reset-${RUN}@example.com`
 const NEW_PASSWORD = `Recovered-${RUN}`
 const RESET_SUBJECT = 'Reset your Dargle password'
 const CONFIRM_SUBJECT = 'Confirm your Dargle email'
@@ -38,6 +43,8 @@ const ANON = { storageState: { cookies: [], origins: [] } }
 // Shared between the serial tests below.
 let resetLink = ''
 let since = ''
+// What the account's password is now, so the run can delete it at the end.
+let current = `Initial-${RUN}`
 
 test.describe.configure({ mode: 'serial' })
 
@@ -48,6 +55,19 @@ test.beforeAll(() => {
     throw new Error('MAIL_MOCK_URL is not set: the e2e Job must pass the mailbox address '
       + '(deployment/e2e-job.yaml); locally, port-forward community-api :8001 and set '
       + 'MAIL_MOCK_URL=http://localhost:8001/mock-mail')
+  }
+})
+
+test.afterAll(async ({ baseURL }) => {
+  const api = await playwrightRequest.newContext({ baseURL, ignoreHTTPSErrors: true })
+  try {
+    const login = await api.post('/capi/auth/login', { data: { email: ACCOUNT, password: current } })
+    if (login.ok()) {
+      const token = (await login.json()).access_token
+      await api.delete('/capi/users/me', { headers: { Authorization: `Bearer ${token}` } })
+    }
+  } finally {
+    await api.dispose()
   }
 })
 
@@ -89,11 +109,10 @@ function nowMinus(seconds) {
 
 test('RESET-01: a forgotten password is recovered through the mail, in the browser', async ({ browser, request, baseURL }) => {
   test.setTimeout(120_000)
-  // Exists from an earlier run (409) or is created now; its password is
-  // irrelevant — recovering it is the test.
+  // Its password is never used to get in — recovering it is the test.
   const reg = await request.post('/capi/auth/register',
-    { data: { email: ACCOUNT, password: `Initial-${RUN}`, name: 'Recovery Tester' } })
-  expect([200, 201, 409]).toContain(reg.status())
+    { data: { email: ACCOUNT, password: current, name: 'Recovery Tester' } })
+  expect([200, 201]).toContain(reg.status())
 
   const context = await browser.newContext(ANON)
   const page = await context.newPage()
@@ -117,6 +136,7 @@ test('RESET-01: a forgotten password is recovered through the mail, in the brows
     await page.fill('[data-testid="reset-confirm"]', NEW_PASSWORD)
     await page.click('[data-testid="reset-submit"]')
     await expect(page.locator('[data-testid="reset-done"]')).toBeVisible({ timeout: 15_000 })
+    current = NEW_PASSWORD
 
     // And the reader gets in with it, through the login form.
     await page.waitForURL(/\/login/, { timeout: 15_000 })
@@ -160,6 +180,7 @@ test('RESET-03: a reset signs out every session the account had', async ({ baseU
     const token = new URL(link).searchParams.get('token')
     const reset = await session.post('/capi/auth/reset', { data: { token, new_password: `${NEW_PASSWORD}-b` } })
     expect(reset.status()).toBe(200)
+    current = `${NEW_PASSWORD}-b`
     expect((await session.post('/capi/auth/refresh')).status()).toBe(401)
   } finally {
     await session.dispose()
@@ -187,6 +208,46 @@ test('RESET-05: an unknown address gets the same answer, and no mail', async ({ 
     // Give a send every chance to land before asserting there was none.
     await page.waitForTimeout(3_000)
     expect(await mailFor(nobody, RESET_SUBJECT, after)).toHaveLength(0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('RESET-06: an account is sent at most three reset links a day', async ({ request }) => {
+  // RESET-01 and RESET-03 each had a link sent: this is the third, and the
+  // last one today.
+  let after = nowMinus(5)
+  expect((await request.post('/capi/auth/forgot', { data: { email: ACCOUNT } })).status()).toBe(200)
+  resetLink = linkIn(await awaitMail(ACCOUNT, RESET_SUBJECT, after), '/reset-password')
+
+  // The fourth gets the same answer, and nothing is sent.
+  after = nowMinus(1)
+  const fourth = await request.post('/capi/auth/forgot', { data: { email: ACCOUNT } })
+  expect(fourth.status()).toBe(200)
+  expect(await fourth.json()).toEqual({ ok: true })
+  await new Promise((resolve) => { setTimeout(resolve, 3_000) })
+  expect(await mailFor(ACCOUNT, RESET_SUBJECT, after)).toHaveLength(0)
+})
+
+test('RESET-07: a password over 72 bytes is refused, and the link survives it', async ({ browser }) => {
+  expect(resetLink, 'RESET-06 must have produced a link').toBeTruthy()
+  const context = await browser.newContext(ANON)
+  const page = await context.newPage()
+  try {
+    // RESET-06's refused request left the third link working.
+    const tooLong = 'correct horse battery staple '.repeat(3)
+    await page.goto(resetLink)
+    await page.fill('[data-testid="reset-password"]', tooLong)
+    await page.fill('[data-testid="reset-confirm"]', tooLong)
+    await page.click('[data-testid="reset-submit"]')
+    await expect(page.locator('[data-testid="reset-error"]')).toContainText('too long', { timeout: 15_000 })
+
+    const fits = `${NEW_PASSWORD}-c`
+    await page.fill('[data-testid="reset-password"]', fits)
+    await page.fill('[data-testid="reset-confirm"]', fits)
+    await page.click('[data-testid="reset-submit"]')
+    await expect(page.locator('[data-testid="reset-done"]')).toBeVisible({ timeout: 15_000 })
+    current = fits
   } finally {
     await context.close()
   }
