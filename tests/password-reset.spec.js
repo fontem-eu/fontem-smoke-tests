@@ -15,7 +15,8 @@
  *   RESET-03 — a reset signs out every session the account had.
  *   RESET-04 — after a reset the previous password is refused, the new one
  *              works.
- *   RESET-05 — an unknown address gets the same answer, and no mail.
+ *   RESET-05 — an unknown address gets the same answer (with the quiet
+ *              note about the daily limit), and no mail.
  *   RESET-06 — an account is sent at most three links a day: the fourth
  *              request is answered the same and sends nothing.
  *   RESET-07 — a password bcrypt cannot take (over 72 bytes) is refused
@@ -205,6 +206,10 @@ test('RESET-05: an unknown address gets the same answer, and no mail', async ({ 
     await page.fill('[data-testid="forgot-email"]', nobody)
     await page.click('[data-testid="forgot-submit"]')
     await expect(page.locator('[data-testid="forgot-confirmation"]')).toBeVisible({ timeout: 15_000 })
+    // The same page tells anyone still waiting about the daily limit, and
+    // where to write (web #661).
+    await expect(page.locator('[data-testid="forgot-limit-hint"] a'))
+      .toHaveAttribute('href', 'mailto:team@dargle.eu')
     // Give a send every chance to land before asserting there was none.
     await page.waitForTimeout(3_000)
     expect(await mailFor(nobody, RESET_SUBJECT, after)).toHaveLength(0)
