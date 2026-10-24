@@ -359,7 +359,9 @@ test.describe('data studio × assistant — live', () => {
 
       await openAssistant(page)
       const reply = await sendAssistMessage(page, 'Add a query for me. E2E-SCENARIO: studio-write')
-      expect(reply, 'the scripted turn reports how the write went').toContain('MOCK-OK')
+      // The exact line: "MOCK-OK: no scenario requested" would mean a mock
+      // that does not know the scenario, and nothing was written.
+      expect(reply, 'the scripted turn reports how the write went').toContain('MOCK-OK: added a query')
 
       const row = page.locator('[data-testid="project-query"]').filter({ hasText: 'MOCK-LIVE query' })
       await expect(row, 'the assistant’s query reached the open page by the live stream').toBeVisible({ timeout: 20_000 })
