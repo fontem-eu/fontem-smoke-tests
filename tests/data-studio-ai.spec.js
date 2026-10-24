@@ -337,3 +337,38 @@ test.describe('data studio × assistant — query proposals', () => {
     })
   })
 })
+
+// The owner's original complaint (2026-10-24): what the assistant does in
+// Data Studio only showed up after a reload. The assistant writes through
+// the server-side Studio tools, not through the page, so the only way the
+// open page can learn of it is the live stream (fontem-community-api #333,
+// fontem-web #684). The scripted model adds a query to the project that is
+// open — the "studio-write" scenario — and the test watches the page.
+test.describe('data studio × assistant — live', () => {
+  test.setTimeout(240_000)
+
+  test('STUDIO-AI-LIVE: a query the assistant adds appears in the open project without a reload, marked as its work', async ({ page }) => {
+    await withStudio(page, { tag: 'live', query: ORIGINAL_QUERY }, async ({ pid }) => {
+      const stream = page.waitForResponse((r) => r.url().endsWith('/capi/live') && r.status() === 200,
+        { timeout: 20_000 })
+      await page.goto(`/studio/p/${pid}`)
+      await expect(page.locator('[data-testid="studio-project-view"]')).toBeVisible({ timeout: 15_000 })
+      await stream
+      const navigations = []
+      page.on('framenavigated', (f) => { if (f === page.mainFrame()) navigations.push(f.url()) })
+
+      await openAssistant(page)
+      const reply = await sendAssistMessage(page, 'Add a query for me. E2E-SCENARIO: studio-write')
+      // The exact line: "MOCK-OK: no scenario requested" would mean a mock
+      // that does not know the scenario, and nothing was written.
+      expect(reply, 'the scripted turn reports how the write went').toContain('MOCK-OK: added a query')
+
+      const row = page.locator('[data-testid="project-query"]').filter({ hasText: 'MOCK-LIVE query' })
+      await expect(row, 'the assistant’s query reached the open page by the live stream').toBeVisible({ timeout: 20_000 })
+      await expect(row.locator('[data-testid="unseen-dot"]'), 'marked as changed by the assistant')
+        .toHaveAttribute('aria-label', /assistant/i)
+      expect(navigations, 'nothing reloaded the page').toEqual([])
+    })
+  })
+})
+
