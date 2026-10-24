@@ -68,7 +68,20 @@ spec:
       # Preferred rather than required, deliberately: if no other node has
       # room the gate should still run, slowly, rather than sit Pending and
       # report a scheduling problem as a test failure.
+      #
+      # And away from the etcd nodes (bmax-b9, node-2, node-7). The suite's
+      # Chromium asks for 2Gi and peaks well above it; on node-7 (8 GB, an
+      # etcd voter) that was enough for system OOMs that killed the
+      # community-api beside it and took the node NotReady (2026-10-24,
+      # staging attest 2602). node-6 has no etcd and twice the memory.
       affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 80
+              preference:
+                matchExpressions:
+                  - key: node-role.kubernetes.io/etcd
+                    operator: DoesNotExist
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100
