@@ -11,7 +11,7 @@
  *
  * Run: BASE_URL=https://fontem.testing.void42.internal npx playwright test
  */
-import { test, expect } from './baseTest.js'
+import { test, expect, bootstrapToken } from './baseTest.js'
 import fs from 'node:fs/promises'
 import https from 'node:https'
 import path from 'node:path'
@@ -2143,9 +2143,11 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
   let _llmOk = null
   async function llmAvailable() {
     if (_llmOk !== null) return _llmOk
-    const state = JSON.parse(await fs.readFile('./auth.json', 'utf8'))
-    const origin = (state.origins || [])[0] || {}
-    const token = (origin.localStorage || []).find((e) => e.name === 'gmr-token')?.value
+    // A token from bootstrapToken(), never auth.json's own: that one is minted
+    // at suite start and lives 15 minutes, and this probe runs about 15
+    // minutes into a 20-minute gate. It answered 401 on every promote once the
+    // suite grew past that (2618, 2627), and the 401 is rightly fatal below.
+    const token = await bootstrapToken()
     const base = process.env.BASE_URL || 'https://fontem.testing.void42.internal'
     const u = new URL(`${base}/capi/assist/chat/stream`)
 

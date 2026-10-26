@@ -12,8 +12,7 @@
  *
  * Doubles as rich authenticated traffic for the ZAP passive scan.
  */
-import fs from 'node:fs'
-import { test, expect } from './baseTest.js'
+import { test, expect, bootstrapToken } from './baseTest.js'
 
 const RUN = String(Date.now())
 // The SPARQL side answers in ~50ms (measured); this budget is almost
@@ -22,11 +21,10 @@ const RUN = String(Date.now())
 // runner; the runner now gets real CPU and this covers the long tail.
 const COMBINE = 150_000
 
-function ownerToken() {
-  const state = JSON.parse(fs.readFileSync('./auth.json', 'utf8'))
-  const origin = (state.origins || [])[0] || {}
-  return (origin.localStorage || []).find((e) => e.name === 'gmr-token')?.value
-}
+// The researcher's API token. Not the one auth.json was saved with: that is
+// minted once at suite start and lives 15 minutes, while the gate runs for
+// about 20, so whichever test reads it after the 15th minute gets a 401.
+// bootstrapToken() hands out the same token and logs in again near expiry.
 
 async function api(request, tok, method, path, data) {
   const opts = { headers: { Authorization: `Bearer ${tok}` } }
@@ -131,7 +129,7 @@ test.describe('Investigative articles (UI-authored)', () => {
   test.setTimeout(360_000)
 
   test('ARTICLE-1: Hungarian single-bidder procurement corruption', async ({ page, request }) => {
-    const tok = ownerToken()
+    const tok = await bootstrapToken()
     // feature-detect the studio sharing model is deployed
     const probe = await api(request, tok, 'POST', '/studio/projects', { name: `probe ${RUN}` })
     test.skip(probe.status !== 201, 'studio not deployed here')
@@ -181,7 +179,7 @@ test.describe('Investigative articles (UI-authored)', () => {
   })
 
   test('ARTICLE-2: Rape vs migration — a spurious correlation, examined', async ({ page, request }) => {
-    const tok = ownerToken()
+    const tok = await bootstrapToken()
     const probe = await api(request, tok, 'GET', '/studio/projects')
     test.skip(probe.status !== 200, 'studio not deployed here')
 
