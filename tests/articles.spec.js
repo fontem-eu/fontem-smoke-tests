@@ -8,14 +8,14 @@
  * choropleth -> pocket), then create a data story, write the narrative, and
  * embed the pocketed plots. The API is used ONLY for test setup (auth + creating
  * the studio project's source queries, which are the data pipeline — typing
- * SPARQL/SQL into CodeMirror char-by-char is inherently flaky).
+ * Cypher/SQL into CodeMirror char-by-char is inherently flaky).
  *
  * Doubles as rich authenticated traffic for the ZAP passive scan.
  */
 import { test, expect, bootstrapToken } from './baseTest.js'
 
 const RUN = String(Date.now())
-// The SPARQL side answers in ~50ms (measured); this budget is almost
+// The Cypher side answers in ~1 s (measured); this budget is almost
 // entirely the browser fetching and compiling a ~40MB DuckDB wasm on a
 // shared CI node. 90s was flaky under cluster load with the old 250m-CPU
 // runner; the runner now gets real CPU and this covers the long tail.
@@ -99,19 +99,23 @@ async function authorStory(page, { title, abstract, paras, plots }) {
   return storyId
 }
 
-// ── SPARQL / SQL data pipelines (real Fontem data) ──
-const SB_RATE = `PREFIX f: <http://data.fontem.eu/ontology#>
-PREFIX wdt: <http://www.wikidata.org/prop/direct/>
-SELECT ?country (COUNT(?c) AS ?contracts) (ROUND(SUM(IF(?sb,1,0))*1000.0/COUNT(?c))/10 AS ?single_pct)
-WHERE { ?c a f:Contract ; f:awardedBy ?a ; f:isSingleBidder ?sb . ?a wdt:P17 ?country }
-GROUP BY ?country HAVING (COUNT(?c) >= 20) ORDER BY DESC(?single_pct)`
+// ── Cypher / SQL data pipelines (real Fontem data) ──
+// Contracts are read from the graph. They used to come from Virtuoso over
+// SPARQL, but the platform's own graphs left Virtuoso on 2026-10-26: it
+// keeps the reference mirrors (EUR-Lex, EuroVoc, Wikidata) only.
+// Authority.country is alpha-3, which is what the atlas map joins on.
+const SB_RATE = `MATCH (a:Authority)-[:AWARDED]->(c:Contract)
+WHERE c.is_single_bidder IS NOT NULL AND coalesce(c.is_current, true)
+WITH a.country AS country, count(c) AS contracts,
+     sum(CASE WHEN c.is_single_bidder THEN 1 ELSE 0 END) AS sb
+WHERE contracts >= 20
+RETURN country, contracts, round(sb * 1000.0 / contracts) / 10 AS single_pct
+ORDER BY single_pct DESC`
 
-const HU_SUPPLIERS = `PREFIX f: <http://data.fontem.eu/ontology#>
-PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-PREFIX wdt: <http://www.wikidata.org/prop/direct/>
-SELECT ?company (ROUND(SUM(?v)/1000000) AS ?million_eur)
-WHERE { ?c a f:Contract ; f:awardedBy ?a ; f:awardedTo ?co ; f:valueEur ?v . ?a wdt:P17 "HUN" . ?co rdfs:label ?company }
-GROUP BY ?company ORDER BY DESC(?million_eur) LIMIT 15`
+const HU_SUPPLIERS = `MATCH (a:Authority {country: 'HUN'})-[:AWARDED]->(c:Contract)-[:AWARDED_TO]->(co:Company)
+WHERE c.value_eur IS NOT NULL AND coalesce(c.is_current, true)
+RETURN co.name AS company, round(sum(c.value_eur) / 1000000) AS million_eur
+ORDER BY million_eur DESC LIMIT 15`
 
 const CRIME_MIGRATION = `SELECT c.geo_code AS country,
   MAX(c.value) FILTER (WHERE c.dimensions->>'iccs'='ICCS03011') AS rape,
@@ -135,8 +139,8 @@ test.describe('Investigative articles (UI-authored)', () => {
     test.skip(probe.status !== 201, 'studio not deployed here')
 
     const pid = await seedProject(request, tok, 'Hungary corruption', [
-      { name: 'single-bidder by country', lang: 'sparql', query: SB_RATE },
-      { name: 'Hungarian-state suppliers', lang: 'sparql', query: HU_SUPPLIERS },
+      { name: 'single-bidder by country', lang: 'cypher', query: SB_RATE },
+      { name: 'Hungarian-state suppliers', lang: 'cypher', query: HU_SUPPLIERS },
     ])
 
     // Plot A — bar: single-bidder rate by country
