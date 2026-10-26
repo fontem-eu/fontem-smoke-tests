@@ -13,17 +13,15 @@
  * way to test that is to make the request an attacker would make. A UI that
  * declines to render a button proves nothing about the endpoint behind it.
  */
-import fs from 'node:fs'
-import { test, expect } from './baseTest.js'
+import { test, expect, bootstrapToken } from './baseTest.js'
 
 const RUN = String(Date.now())
 const PW = 'TestPass123!'
 
-function ownerToken() {
-  const state = JSON.parse(fs.readFileSync('./auth.json', 'utf8'))
-  const origin = (state.origins || [])[0] || {}
-  return (origin.localStorage || []).find((e) => e.name === 'gmr-token')?.value
-}
+// The researcher's API token. Not the one auth.json was saved with: that is
+// minted once at suite start and lives 15 minutes, while the gate runs for
+// about 20, so whichever test reads it after the 15th minute gets a 401.
+// bootstrapToken() hands out the same token and logs in again near expiry.
 
 /** Register + log in a throwaway persona. Setup only — never an assertion. */
 async function registerLogin(request, email) {
@@ -116,7 +114,7 @@ async function createNamedChat(page, name) {
  * has messages, so this cannot touch real history.
  */
 async function purgeEmptyChats(request) {
-  const auth = { Authorization: `Bearer ${ownerToken()}` }
+  const auth = { Authorization: `Bearer ${await bootstrapToken()}` }
   // The list is paged (newest first); walk every page, or the purge only ever
   // sees the newest fifty and the account keeps growing underneath it. An API
   // that predates paging answers everything with no `has_more`, which ends
@@ -246,7 +244,7 @@ test.describe('Assistant chat isolation — deliberate cross-user attacks', () =
     await expect(page.locator('[data-testid="assist-conversation-row"]').first()).toBeVisible()
 
     const listed = await request.get('/capi/assist/conversations', {
-      headers: { Authorization: `Bearer ${ownerToken()}` },
+      headers: { Authorization: `Bearer ${await bootstrapToken()}` },
     })
     expect(listed.ok()).toBeTruthy()
     const victimKey = (await listed.json()).conversations[0].conversation_key
@@ -287,7 +285,7 @@ test.describe('Assistant chat isolation — deliberate cross-user attacks', () =
 
     // And it is all still there afterwards.
     const after = await request.get('/capi/assist/conversations', {
-      headers: { Authorization: `Bearer ${ownerToken()}` },
+      headers: { Authorization: `Bearer ${await bootstrapToken()}` },
     })
     const keys = (await after.json()).conversations.map((c) => c.conversation_key)
     expect(keys).toContain(victimKey)
@@ -318,7 +316,7 @@ test.describe('Assistant chat isolation — deliberate cross-user attacks', () =
     const auth = { Authorization: `Bearer ${attacker}` }
 
     const mine = await request.get('/capi/assist/conversations', {
-      headers: { Authorization: `Bearer ${ownerToken()}` },
+      headers: { Authorization: `Bearer ${await bootstrapToken()}` },
     })
     const myConvs = (await mine.json()).conversations
     const owned = myConvs.find((c) => c.title === secret)
@@ -349,7 +347,7 @@ test.describe('Assistant chat isolation — deliberate cross-user attacks', () =
 
     // And the owner's chat is untouched by any of it.
     const after = await request.get('/capi/assist/conversations', {
-      headers: { Authorization: `Bearer ${ownerToken()}` },
+      headers: { Authorization: `Bearer ${await bootstrapToken()}` },
     })
     const still = (await after.json()).conversations.find(
       (c) => c.conversation_key === owned.conversation_key,

@@ -9,18 +9,16 @@
  * the researcher the same way), plus building the fixture (an investigation with
  * an article / dossier). Each persona drives its own authenticated browser context.
  */
-import fs from 'node:fs'
 import { request as apiRequest } from '@playwright/test'
-import { test, expect } from './baseTest.js'
+import { test, expect, bootstrapToken } from './baseTest.js'
 
 const RUN = String(Date.now())
 const PW = 'TestPass123!'
 
-function ownerToken() {
-  const state = JSON.parse(fs.readFileSync('./auth.json', 'utf8'))
-  const origin = (state.origins || [])[0] || {}
-  return (origin.localStorage || []).find((e) => e.name === 'gmr-token')?.value
-}
+// The researcher's API token. Not the one auth.json was saved with: that is
+// minted once at suite start and lives 15 minutes, while the gate runs for
+// about 20, so whichever test reads it after the 15th minute gets a 401.
+// bootstrapToken() hands out the same token and logs in again near expiry.
 
 // ── setup-only API helpers ──
 async function registerLogin(request, email) {
@@ -125,7 +123,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-1 ACCESS+NO-ACCESS: members see the article in the UI; outsider is denied', async ({ request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     // feature-detect the model is deployed
     const probe = await apiSetup(request, owner, 'POST', '/investigations', { name: `probe ${RUN}` })
     test.skip(probe.status !== 201, 'permissions model not deployed yet')
@@ -152,7 +150,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-2 GRANTING: owner invites via the UI → the user then sees the article', async ({ page, request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     const x = await persona(request, 'outsider')
     const { iid, sid } = await makeInvWithArticle(request, owner, 'b')
     const xp = await personaPage(browser, x.token)
@@ -172,7 +170,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-3 REMOVAL: owner removes via the UI → the user loses access', async ({ page, request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     const x = await persona(request, 'outsider')
     const { iid, sid } = await makeInvWithArticle(request, owner, 'c')
     await apiSetup(request, owner, 'POST', `/investigations/${iid}/members`, { email: x.email, role: 'viewer' })
@@ -191,7 +189,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-4 ESCALATION: the management UI is hidden from non-admins', async ({ page, request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     const contrib = await persona(request, 'contrib')
     const viewer = await persona(request, 'viewer')
     const inv = await apiSetup(request, owner, 'POST', '/investigations', { name: `PermUI d ${RUN}` })
@@ -219,7 +217,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-5 OVERRIDE: owner shares a dossier in the modal → outsider sees it; revoke removes it', async ({ page, request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     const x = await persona(request, 'outsider')
     const inv = await apiSetup(request, owner, 'POST', '/investigations', { name: `PermUI e ${RUN}` })
     const dossier = await apiSetup(request, owner, 'POST', '/dossiers', { name: 'D', investigation_id: inv.body.id })
@@ -256,7 +254,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-6 STUDIO: owner edits, viewer read-only, outsider denied', async ({ page, request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     // feature-detect the studio sharing model is deployed (my_access present)
     const probe = await apiSetup(request, owner, 'POST', '/studio/projects', { name: `probe ${RUN}` })
     test.skip(probe.status !== 201, 'studio not deployed')
@@ -296,7 +294,7 @@ test.describe('Permissions matrix (UI)', () => {
   })
 
   test('PERM-UI-7 STUDIO OVERRIDE: owner shares a project in the modal → outsider gains read access; revoke removes it', async ({ page, request, browser }) => {
-    const owner = ownerToken()
+    const owner = await bootstrapToken()
     const probe = await apiSetup(request, owner, 'POST', '/studio/projects', { name: `probe2 ${RUN}` })
     test.skip(probe.status !== 201, 'studio not deployed')
     const feat = await apiSetup(request, owner, 'GET', `/studio/projects/${probe.body.id}`)
