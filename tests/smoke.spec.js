@@ -441,7 +441,10 @@ test.describe('Production Smoke Tests', () => {
     await page.locator('[data-testid="sparql-example-load-1"]').click()
     const after = await editor.inputValue()
     expect(after).not.toBe(before)
-    expect(after.toLowerCase()).toContain('schema:name')
+    // Which query sits in slot 1 is the page's business: it was the
+    // sanctions sample (schema:name) until the platform graphs left
+    // Virtuoso on 2026-10-26, and is an EUR-Lex lookup since.
+    expect(after).toMatch(/\bSELECT\b/i)
     await demoMark(page, 'Example query loaded into editor ✓', 2000)
   })
 
