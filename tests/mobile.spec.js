@@ -29,6 +29,7 @@
 // authenticated test (MOBILE-5: createStory) hit a 401 storm. Routing through
 // baseTest mirrors pocket-story / investigations / smoke and keeps the session
 // stable across the whole serial run.
+import { devices } from '@playwright/test'
 import { test, expect } from './baseTest.js'
 
 const STORY_TITLE = `Mobile Smoke ${Date.now()}`
@@ -271,6 +272,36 @@ test.describe.serial('Mobile Smoke Suite', () => {
       `--visible-vh=${cssVar}, panel ${panelHeight}px tall, bottom@${panelBottom} ≈ vp${viewportH} ✓`,
       2500,
     )
+  })
+
+  test('MOBILE-TOUR: a phone gets the short welcome tour, ending at the menu', async ({ browser }) => {
+    // Its own context: a first visit, signed out, as a person — not the
+    // suite's saved login, and not an automated browser (which gets no
+    // tour at all). Manual contexts do not inherit the project's device.
+    const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
+    const ctx = await browser.newContext({
+      ...devices['iPhone 13'], ...proxy, ignoreHTTPSErrors: true,
+      storageState: { cookies: [], origins: [] },
+    })
+    await ctx.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false })
+      if (!localStorage.getItem('gmr-cookie-consent')) localStorage.setItem('gmr-cookie-consent', 'declined')
+    })
+    try {
+      const pg = await ctx.newPage()
+      await pg.goto('/')
+      const pop = pg.locator('.driver-popover.dargle-tour')
+      await expect(pop).toBeVisible({ timeout: 20_000 })
+      await expect(pop.locator('.driver-popover-progress-text')).toHaveText('1 of 4')
+      for (let i = 0; i < 3; i += 1) await pop.locator('.driver-popover-next-btn').click()
+      await expect(pop.locator('.driver-popover-title')).toHaveText('Everything else')
+      // The last step points at the menu button, not into the closed drawer.
+      await expect(pg.getByTestId('nav-toggle')).toHaveClass(/driver-active-element/)
+      await pop.locator('.driver-popover-next-btn').click()
+      await expect(pop).toHaveCount(0)
+    } finally {
+      await ctx.close()
+    }
   })
 
   test('MOBILE-CLEANUP: delete the test story', async ({ page }) => {
