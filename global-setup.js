@@ -133,6 +133,14 @@ export default async function globalSetup() {
           // Cookie-consent banner is dismissed so it doesn't overlap UI
           // elements during tests.
           { name: 'gmr-cookie-consent', value: 'declined' },
+          // Every guided tour already seen. The web app shows none to an
+          // automated browser anyway (navigator.webdriver); this covers
+          // an engine that does not set it. The tour tests start from
+          // nothing on purpose (onboarding.spec.js).
+          {
+            name: 'dargle-onboarding',
+            value: JSON.stringify({ tours: { welcome: 'done', account: 'done', story: 'done' } }),
+          },
         ],
       },
     ],
