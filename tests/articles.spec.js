@@ -55,7 +55,13 @@ async function buildPlot(page, pid, { queryName, chart, name, cfg }) {
     .locator('input[type=checkbox]').check()
   // combine (transform auto-fills to SELECT * FROM q1)
   await page.click('[data-testid="plot-combine"]')
-  await expect(page.locator('[data-testid="plot-result"]')).toBeVisible({ timeout: COMBINE })
+  // A query the Studio rejects shows plot-error and never a result: say
+  // what it said now, rather than wait out COMBINE for a table that will
+  // not come and report a timeout.
+  const outcome = page.locator('[data-testid="plot-result"], [data-testid="plot-error"]')
+  await expect(outcome.first()).toBeVisible({ timeout: COMBINE })
+  const error = page.locator('[data-testid="plot-error"]')
+  if (await error.isVisible()) throw new Error(`combine failed: ${await error.textContent()}`)
   // choose chart type + its controls
   await page.selectOption('[data-testid="plot-chart"]', chart)
   if (cfg) await cfg(page)
@@ -104,15 +110,23 @@ async function authorStory(page, { title, abstract, paras, plots }) {
 // SPARQL, but the platform's own graphs left Virtuoso on 2026-10-26: it
 // keeps the reference mirrors (EUR-Lex, EuroVoc, Wikidata) only.
 // Authority.country is alpha-3, which is what the atlas map joins on.
-const SB_RATE = `MATCH (a:Authority)-[:AWARDED]->(c:Contract)
-WHERE c.is_single_bidder IS NOT NULL AND coalesce(c.is_current, true)
-WITH a.country AS country, count(c) AS contracts,
+// Bounded: Studio queries are cut off at 8 s, and these run against the
+// shared graph. Over every contract (276k, through each authority) this took
+// ~1 s warm but ran past the cap on a cold cache, so ARTICLE-1's first
+// attempt failed with TransactionTimedOutClientConfiguration while its retry
+// passed (promote 23660). One year off the publication_date index reads 34k
+// contracts; the Hungarian list seeks Contract.country instead of scanning
+// every Authority for one with country HUN.
+const SB_RATE = `MATCH (c:Contract)
+WHERE c.publication_date >= '2024-01-01' AND c.publication_date < '2025-01-01'
+  AND c.is_single_bidder IS NOT NULL AND coalesce(c.is_current, true)
+WITH c.country AS country, count(c) AS contracts,
      sum(CASE WHEN c.is_single_bidder THEN 1 ELSE 0 END) AS sb
 WHERE contracts >= 20
 RETURN country, contracts, round(sb * 1000.0 / contracts) / 10 AS single_pct
 ORDER BY single_pct DESC`
 
-const HU_SUPPLIERS = `MATCH (a:Authority {country: 'HUN'})-[:AWARDED]->(c:Contract)-[:AWARDED_TO]->(co:Company)
+const HU_SUPPLIERS = `MATCH (c:Contract {country: 'HUN'})-[:AWARDED_TO]->(co:Company)
 WHERE c.value_eur IS NOT NULL AND coalesce(c.is_current, true)
 RETURN co.name AS company, round(sum(c.value_eur) / 1000000) AS million_eur
 ORDER BY million_eur DESC LIMIT 15`
