@@ -18,6 +18,12 @@ import fs from 'node:fs/promises'
 import https from 'node:https'
 import http from 'node:http'
 
+import { sweepLeftovers } from './sweep-leftovers.js'
+
+// What one suite start may spend deleting earlier runs' leftovers. A
+// backlog larger than this is worked off over the next few runs.
+const SWEEP_BUDGET_MS = 90_000
+
 // Default to TESTING, never production. e2e is a promotion gate: it
 // runs against testing (before staging) and against staging (before
 // prod), and is not run against prod at all. The old default was the
@@ -144,6 +150,19 @@ export default async function globalSetup() {
         ],
       },
     ],
+  }
+
+  // Earlier runs' investigations and projects, before any test lists them
+  // (sweep-leftovers.js). A failure here is reported, not fatal: the suite
+  // can still run, only with the pickers slower.
+  try {
+    const swept = await sweepLeftovers({
+      origin: ORIGIN, token: data.access_token, me: data.user.id,
+      deadline: Date.now() + SWEEP_BUDGET_MS,
+    })
+    console.log(`[global-setup] earlier runs' leftovers: ${JSON.stringify(swept)}`)
+  } catch (err) {
+    console.warn(`[global-setup] could not sweep earlier runs' leftovers: ${err.message}`)
   }
 
   await fs.writeFile(STATE_PATH, JSON.stringify(state, null, 2))
