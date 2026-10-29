@@ -294,6 +294,16 @@ test.describe('server-rendered pages', () => {
     expect(res.headers().location).toBe('/')
   })
 
+  test('a contract link built from its OJ S reference reaches the publication number', async ({ request }) => {
+    // 1.6M pre-eForms contracts are stored as "2019/S 200-484950", which no
+    // proxy passes as one path segment; their pages live at "484950-2019".
+    for (const p of ['/contract/2019%2FS%20200-484950', '/contract/2019/S%20200-484950']) {
+      const res = await request.get(p, { maxRedirects: 0 })
+      expect(res.status(), p).toBe(301)
+      expect(res.headers().location, p).toBe('/contract/484950-2019')
+    }
+  })
+
   test('private pages are marked noindex', async ({ request }) => {
     const res = await request.get('/login')
     expect(res.status()).toBe(200)
