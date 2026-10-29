@@ -21,6 +21,9 @@ export default defineConfig({
     ['list'],
     ['junit', { outputFile: 'test-results/results.xml' }],
     ['json',  { outputFile: 'test-results/results.json' }],
+    // A failed attempt's page snapshot, into the log the gate keeps
+    // (the Job and its test-results are deleted when the gate ends).
+    ['./tests/failure-context-reporter.js'],
   ],
   use: {
     baseURL: BASE_URL,
