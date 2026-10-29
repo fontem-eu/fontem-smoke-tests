@@ -41,15 +41,33 @@ const metaOf = (html, name) => {
   return m ? m[1] : null
 }
 
-// Routes Vue Router owns on the client — no prerendered file exists, so
-// nginx serves the SPA shell. A non-existent id is deliberate: the shell
-// is served for any unmatched path, so these need no fixture data.
+// Routes Vue Router owns on the client with no server-rendered page, so
+// they get the SPA shell. A non-existent id is deliberate: the shell is
+// served for any id, so these need no fixture data. (Entity routes left
+// this list when they gained server-rendered pages: an unknown company
+// is a 404 now — see 'server-rendered pages' below.)
 const SPA_ROUTES = [
   '/stories/00000000-0000-0000-0000-000000000000',
-  '/company/does-not-exist',
-  '/authority/does-not-exist',
-  '/contract/does-not-exist',
+  '/petitions/does-not-exist',
+  '/discussions/does-not-exist',
 ]
+
+const hrefsOf = (html, prefix) => [...html.matchAll(/href="([^"]+)"/g)]
+  .map((m) => m[1]).filter((h) => h.startsWith(prefix))
+
+const visibleWords = (html) => html
+  .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/g, ' ')
+  .replace(/<[^>]+>/g, ' ').split(/\s+/).filter(Boolean).length
+
+const jsonLdTypes = (html) => [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
+  .map((m) => JSON.parse(m[1])['@type'])
+
+/** The first entity URL a sitemap shard advertises, as a path. */
+async function firstFromShard(request, shard) {
+  const body = await (await request.get(shard)).text()
+  const loc = body.match(/<loc>([^<]+)<\/loc>/)
+  return loc ? new URL(loc[1]).pathname : null
+}
 
 test.describe('crawler-visible HTML', () => {
   test('a prerendered page points its canonical at itself', async ({ request }) => {
@@ -121,6 +139,8 @@ test.describe('crawler discovery', () => {
   })
 
   test('the sitemap index resolves to child sitemaps that carry URLs', async ({ request }) => {
+    // ~160 shards (five kinds per country): each one is fetched.
+    test.setTimeout(300_000)
     const index = await (await request.get('/sitemap.xml')).text()
     expect(index).toContain('<sitemapindex')
     const children = [...index.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
@@ -162,19 +182,122 @@ test.describe('crawler discovery', () => {
   })
 
   test('an advertised entity URL is actually served', async ({ request }) => {
-    // The soft-404 guard, from the crawler's side: whatever the shards
-    // point at has to be a page, not the catch-all.
-    for (const p of ['/company/does-not-exist', '/authority/does-not-exist']) {
-      expect((await request.get(p)).status(), p).toBe(200)
+    // The soft-404 guard, from the crawler's side: what the shards point
+    // at has to be a real page with content, not the catch-all.
+    for (const shard of ['/sitemap-companies-DEU.xml', '/sitemap-authorities-DEU.xml']) {
+      const p = await firstFromShard(request, shard)
+      expect(p, `${shard} should advertise a URL`).toBeTruthy()
+      const res = await request.get(p)
+      expect(res.status(), p).toBe(200)
+      expect(await res.text(), `${p} must be server-rendered`).toMatch(/<h1>[^<]+<\/h1>/)
+    }
+  })
+
+  test('the newer shards are served, even before their first nightly pick', async ({ request }) => {
+    for (const shard of ['/sitemap-contracts-DEU.xml', '/sitemap-grants-CZE.xml', '/sitemap-lobbyists.xml']) {
+      const res = await request.get(shard)
+      expect(res.status(), shard).toBe(200)
+      expect(await res.text(), shard).toContain('<urlset')
     }
   })
 
   test('every URL the core sitemap advertises is actually served', async ({ request }) => {
+    // Includes a page per country, each one a server render.
+    test.setTimeout(300_000)
     const body = await (await request.get('/sitemap-core.xml')).text()
     const locs = [...body.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1]).pathname)
     expect(locs.length).toBeGreaterThan(0)
     for (const p of locs) {
       expect((await request.get(p)).status(), `${p} is in the sitemap`).toBe(200)
     }
+  })
+})
+
+/**
+ * What GPTBot, ClaudeBot, ChatGPT's and Claude's link fetchers, Perplexity
+ * and CCBot read: none of them run JavaScript, so the entity pages are
+ * rendered on the server (fontem-web src/ssr/pages.js). Entities come from
+ * the environment's own sitemap and pages, so no fixture data is needed.
+ */
+test.describe('server-rendered pages', () => {
+  test('a company page carries its facts, a canonical and Organization JSON-LD', async ({ request }) => {
+    const p = await firstFromShard(request, '/sitemap-companies-DEU.xml')
+    const html = await (await request.get(p)).text()
+    expect(new URL(canonicalOf(html)).pathname).toBe(p)
+    expect(html).toMatch(/<h1>[^<]+<\/h1>/)
+    expect(titleOf(html)).not.toMatch(/^Dargle — Argue it/)
+    expect(jsonLdTypes(html)).toContain('Organization')
+    expect(visibleWords(html), 'a reader without JS must get the page, not a shell').toBeGreaterThan(60)
+  })
+
+  test('an authority page links its contracts, and a contract page renders', async ({ request }) => {
+    const p = await firstFromShard(request, '/sitemap-authorities-DEU.xml')
+    const html = await (await request.get(p)).text()
+    expect(jsonLdTypes(html)).toContain('GovernmentOrganization')
+    const contracts = hrefsOf(html, '/contract/')
+    expect(contracts.length, `${p} should link its contracts`).toBeGreaterThan(0)
+    const res = await request.get(contracts[0])
+    expect(res.status(), contracts[0]).toBe(200)
+    const contract = await res.text()
+    expect(contract).toMatch(/<h1>[^<]+<\/h1>/)
+    expect(new URL(canonicalOf(contract)).pathname).toBe(contracts[0])
+  })
+
+  test('search works without JavaScript and stays out of indexes', async ({ request }) => {
+    const res = await request.get('/search?q=gmbh')
+    expect(res.status()).toBe(200)
+    const html = await res.text()
+    expect(html).toContain('action="/search" method="get"')
+    expect(metaOf(html, 'robots')).toBe('noindex, follow')
+    expect(hrefsOf(html, '/company/').length, 'results link to entity pages').toBeGreaterThan(0)
+  })
+
+  test('the home page says what Dargle is, not "Loading"', async ({ request }) => {
+    const html = await (await request.get('/')).text()
+    expect(html).toContain('checking claims about Europe against the numbers')
+    expect(jsonLdTypes(html)).toEqual(expect.arrayContaining(['Organization', 'WebSite']))
+  })
+
+  test('countries and a country page', async ({ request }) => {
+    const list = await (await request.get('/countries')).text()
+    const country = hrefsOf(list, '/country/')[0]
+    expect(country).toBeTruthy()
+    const res = await request.get(country)
+    expect(res.status(), country).toBe(200)
+    expect(await res.text()).toMatch(/<h1>[^<]+<\/h1>/)
+  })
+
+  test('a missing entity is a 404 that nothing indexes', async ({ request }) => {
+    for (const p of ['/company/does-not-exist', '/authority/does-not-exist', '/contract/does-not-exist']) {
+      const res = await request.get(p)
+      expect(res.status(), p).toBe(404)
+      expect(metaOf(await res.text(), 'robots'), p).toBe('noindex')
+    }
+  })
+
+  test('an unknown URL is a 404, not a 200 shell', async ({ request }) => {
+    const res = await request.get('/no-such-page/really')
+    expect(res.status()).toBe(404)
+    expect(res.headers()['x-robots-tag']).toBe('noindex')
+  })
+
+  test('a redirect-only route answers 301', async ({ request }) => {
+    const res = await request.get('/feed', { maxRedirects: 0 })
+    expect(res.status()).toBe(301)
+    expect(res.headers().location).toBe('/')
+  })
+
+  test('private pages are marked noindex', async ({ request }) => {
+    const res = await request.get('/login')
+    expect(res.status()).toBe(200)
+    expect(res.headers()['x-robots-tag']).toBe('noindex')
+  })
+
+  test('llms.txt guides an assistant to the readable pages', async ({ request }) => {
+    const res = await request.get('/llms.txt')
+    expect(res.status()).toBe(200)
+    const body = await res.text()
+    expect(body).toMatch(/^# Dargle/)
+    expect(body).toContain('/search?q=')
   })
 })
