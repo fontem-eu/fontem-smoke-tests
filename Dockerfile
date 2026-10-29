@@ -12,7 +12,9 @@ ENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/void42-ca.crt
 COPY package.json package-lock.json ./
 RUN npm ci
 
-COPY playwright.config.js eslint.config.js global-setup.js ./
+# global-setup imports sweep-leftovers.js: a module it loads that is not
+# copied here kills the suite before its first test (promote 23527).
+COPY playwright.config.js eslint.config.js global-setup.js sweep-leftovers.js ./
 COPY tests/ tests/
 COPY docs/ docs/
 # The scheduled DAST scan runs from this image (dast/scheduled-scan.sh),
