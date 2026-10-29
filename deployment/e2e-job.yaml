@@ -74,8 +74,23 @@ spec:
       # etcd voter) that was enough for system OOMs that killed the
       # community-api beside it and took the node NotReady (2026-10-24,
       # staging attest 2602). node-6 has no etcd and twice the memory.
+      #
+      # node-7 is excluded outright, not just ranked low. A preference names
+      # node-6 alone, and whenever node-6 was busy the scheduler still chose
+      # node-7: 14 of 39 gate runs (2026-10-26..29) ran there, including the
+      # last six. On it the suite's non-assistant tests took 14-19 minutes
+      # against 6.5-11 on node-2, and every timing-bound test (M4, M5,
+      # ARTICLE-1/2, the assistant waits) lost its margin: all four M4/M5
+      # failures in that window were on node-7. node-6, node-2 and bmax-b9
+      # remain, so excluding one 8 GB node does not leave the gate Pending.
       affinity:
         nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: ["cluster-node-7"]
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 80
               preference:
