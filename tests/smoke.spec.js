@@ -738,13 +738,29 @@ test.describe('Production Smoke Tests', () => {
     const normTed = (t) => (t || '').toLowerCase().replace(/\s+/g, ' ')
     const wantChunk = normTed(contractTitle).slice(0, 14)
     const search = await page.request.post('https://api.ted.europa.eu/v3/notices/search', {
-      data: { query: `publication-number=${pub[1]}`, fields: ['notice-title', 'title-proc', 'title-lot'], limit: 1 },
+      data: {
+        query: `publication-number=${pub[1]}`,
+        fields: ['notice-title', 'title-proc', 'title-lot', 'classification-cpv', 'publication-date'],
+        limit: 1,
+      },
     })
     expect(search.status(), `TED search for ${pub[1]}`).toBe(200)
     const notice = (await search.json()).notices?.[0]
     expect(notice, `TED has no notice ${pub[1]}`).toBeTruthy()
-    const tedTitles = normTed(JSON.stringify([notice['title-proc'], notice['notice-title'], notice['title-lot']]))
-    expect(tedTitles, `TED notice ${pub[1]} is not about "${contractTitle.slice(0, 40)}"`).toContain(wantChunk)
+    if (notice['title-proc'] || notice['title-lot']) {
+      const tedTitles = normTed(JSON.stringify([notice['title-proc'], notice['notice-title'], notice['title-lot']]))
+      expect(tedTitles, `TED notice ${pub[1]} is not about "${contractTitle.slice(0, 40)}"`).toContain(wantChunk)
+    } else {
+      // A pre-eForms notice: TED's API holds no procedure or lot title for
+      // it, only the generated "Country-City: CPV" notice-title (578692-2020,
+      // "High Power Charger", is "Österreich-Linz: Akkumulatorenladegeräte").
+      // Match it on what TED does carry: our contract's CPV and its date.
+      const contractId = new URL(page.url()).pathname.split('/').pop()
+      const ours = await (await page.request.get(`/api/contracts/${contractId}`)).json()
+      expect(notice['classification-cpv'], `TED notice ${pub[1]} has another CPV`).toContain(ours.cpv_main)
+      expect(String(notice['publication-date']), `TED notice ${pub[1]} has another date`)
+        .toContain(String(ours.award_date).slice(0, 10))
+    }
 
     // The click still opens TED at exactly that notice.
     const [popup] = await Promise.all([
