@@ -192,6 +192,17 @@ test.describe('Discussions', () => {
       headers: { Authorization: `Bearer ${author}` },
       multipart: { file: { name: 'site.jpg', mimeType: 'image/jpeg', buffer: JPEG }, caption: 'e2e' },
     })
+    // The author is the shared e2e account, and a user may add 20 photos in
+    // any 24 hours, removed ones included. A day of promote and attest runs
+    // (both upload here) can use them all: testing hit it on 2026-10-30 after
+    // 20 runs. That answer is the quota working, so check it is the quota and
+    // say plainly that the moderation half did not run.
+    if (res.status() === 429) {
+      const body = await res.json()
+      expect(body.reason, JSON.stringify(body)).toBe('photos_daily')
+      expect(Number(res.headers()['retry-after'])).toBeGreaterThan(0)
+      test.skip(true, 'the shared e2e account used its 20 photos for the day; the quota answered as it should')
+    }
     expect(res.status(), await res.text()).toBe(201)
     const photo = await res.json()
     expect(photo.status).toBe('pending')
