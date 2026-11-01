@@ -119,6 +119,25 @@ export async function bootstrapToken() {
   return cachedToken
 }
 
+/**
+ * A token for an administrator, or '' where the run has none.
+ *
+ * In the gate this is the briefings fixture's identity, which seed-briefings
+ * makes an admin and whose token it leaves at E2E_ADMIN_TOKEN_FILE
+ * (deployment/e2e-job.yaml). E2E_ADMIN_TOKEN serves a run by hand. Tests
+ * that need one skip without it.
+ */
+export function adminToken() {
+  if (process.env.E2E_ADMIN_TOKEN) return process.env.E2E_ADMIN_TOKEN
+  const file = process.env.E2E_ADMIN_TOKEN_FILE
+  if (!file) return ''
+  try {
+    return fs.readFileSync(file, 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
+
 export const test = base.extend({
   page: async ({ page }, use) => {
     const token = await bootstrapToken()
