@@ -84,7 +84,8 @@ test.describe('Ask Dargle', () => {
         'signed-out answers are not on the scripted model here (ask.anonModelId)')
       expect(await panel.getAttribute('data-state')).toBe('done')
       await expect(body).toContainText('MOCK-OK')
-      await expect(page.getByTestId('ask-grounding')).toContainText('1')
+      // At least one of the scripted figures traced to the data.
+      await expect(page.getByTestId('ask-grounding')).toContainText(/[1-9]\d* of \d+/)
       await expect(page.getByTestId('ask-sign-in')).toBeVisible()
       // Nothing to save for a visitor; no story was written.
       await expect(page.getByTestId('ask-save-story')).toHaveCount(0)
