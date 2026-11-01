@@ -145,6 +145,10 @@ spec:
               value: "postgresql+asyncpg://postgres:$(POSTGRES_PASSWORD)@postgresql:5432/gmr_app"
             - name: GMR_API_INTERNAL
               value: "http://fontem-api"
+            # The fixture identity is an admin; the suite borrows its token
+            # for the tests that act as one (see hand_over_admin_token).
+            - name: ADMIN_TOKEN_FILE
+              value: /fixtures/admin-token
           volumeMounts:
             - { name: fixtures, mountPath: /fixtures }
           resources:
@@ -170,6 +174,11 @@ spec:
             # reads the mail it triggers here and follows the links.
             - name: MAIL_MOCK_URL
               value: "http://fontem-community-api:8001/mock-mail"
+            # The briefings fixture's admin token (seed-briefings wrote it).
+            - name: E2E_ADMIN_TOKEN_FILE
+              value: /fixtures/admin-token
+          volumeMounts:
+            - { name: fixtures, mountPath: /fixtures, readOnly: true }
           resources:
             # Chromium compiling a ~40MB DuckDB wasm plus the app itself is
             # CPU-bound; at 250m the ARTICLE tests starved and flaked. The

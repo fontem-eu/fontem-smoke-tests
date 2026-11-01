@@ -173,6 +173,26 @@ async def ensure_admin(dsn: str) -> None:
         await conn.close()
 
 
+def hand_over_admin_token(token: str) -> None:
+    """Leave the fixture's admin token where the suite can read it.
+
+    Some of the gate's tests act as an administrator: structured answers
+    (community-api src/ask/answers.py) can be removed, restored, revised and
+    deleted by administrators only, and a visitor's answer by nobody else.
+    This identity is already an admin, so the suite borrows it rather than
+    adding an admin to the smoke credentials. ADMIN_TOKEN_FILE is a path in
+    the pod's own emptyDir (deployment/e2e-job.yaml); the token never leaves
+    the pod, and unset (a run outside the gate) nothing is written.
+    """
+    path = os.environ.get("ADMIN_TOKEN_FILE")
+    if not path:
+        return
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(token)
+    print(f"admin token for the suite at {path}")
+
+
 def main():
     secret = os.environ.get("JWT_SECRET")
     database_url = os.environ.get("DATABASE_URL")
@@ -184,6 +204,7 @@ def main():
                                                   "postgresql://")))
     token = jwt.encode({"sub": SEED_ID, "email": SEED_EMAIL, "name": "e2e"},
                        secret, algorithm="HS256")
+    hand_over_admin_token(token)
 
     print("seeding the fixture briefing")
     query = upsert("query", "/admin/named-queries", {
