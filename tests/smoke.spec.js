@@ -196,13 +196,18 @@ test.describe('Production Smoke Tests', () => {
     const navHrefs = await page.locator('[data-testid^="nav-"]').evaluateAll(
       (els) => els.map((e) => e.getAttribute('href')),
     )
-    // reading section: Feed → Petitions → Atlas
+    // reading section: Feed → Answers → Petitions → Atlas. Answers joined
+    // it with structured answers (fontem-web #731), right after Feed; the
+    // check holds with or without it, so it passes on either side of a
+    // rollout like the rest of this test.
     const feedIdx = navHrefs.indexOf('/')
+    const answersIdx = navHrefs.indexOf('/answers')
     const petIdx = navHrefs.indexOf('/petitions')
     const mapIdx = navHrefs.indexOf('/map')
-    expect(petIdx).toBe(feedIdx + 1)
+    if (answersIdx !== -1) expect(answersIdx).toBe(feedIdx + 1)
+    expect(petIdx).toBe((answersIdx === -1 ? feedIdx : answersIdx) + 1)
     expect(mapIdx).toBe(petIdx + 1)
-    await demoMark(page, 'Feed → Petitions → Atlas ✓', 1500)
+    await demoMark(page, 'Feed → Answers → Petitions → Atlas ✓', 1500)
 
     await dashboards.click()
     await page.waitForURL('**/data-quality', { timeout: 10_000 })
