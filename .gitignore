@@ -11,3 +11,6 @@ auth.json
 recordings/
 recordings-*/
 smoke-tests-recording.mp4
+
+# fontem-browser-extension, checked out by CI for the image (extension.ref).
+extension/

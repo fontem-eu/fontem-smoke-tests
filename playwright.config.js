@@ -57,6 +57,12 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
     {
+      // The browser extension in real browsers. It starts its own: Chromium
+      // with the extension loaded, and Firefox through geckodriver.
+      name: 'extensions',
+      testMatch: /extensions\.spec\.js$/,
+    },
+    {
       name: 'mobile-chromium',
       // Focused mobile suite. Smaller set of tests targeting the
       // 390 × 844 iPhone-13 viewport — most desktop assertions are

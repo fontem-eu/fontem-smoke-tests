@@ -65,6 +65,30 @@ RUN curl -fsSLo /usr/local/bin/kubectl https://dl.k8s.io/release/v1.31.0/bin/lin
 # able to break the run.
 RUN npx playwright install chromium
 
+# Real Firefox and geckodriver, for tests/extensions.spec.js: the browser
+# extension installed in the browser people use. Playwright's Firefox cannot
+# install extensions. Pinned by version and hash, like anything else the gate
+# depends on; bump all three together, the hash from Mozilla's
+# releases/<version>/SHA256SUMS.
+ARG FIREFOX_VERSION=159.0
+ARG FIREFOX_SHA256=54536fcd120af484d4c56272a5a1cf4af57b9c713d1a3b1e775da192dd541fcd
+ARG GECKODRIVER_VERSION=0.37.1
+RUN apt-get update && apt-get install -y --no-install-recommends xz-utils && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSLo /tmp/firefox.tar.xz "https://ftp.mozilla.org/pub/firefox/releases/${FIREFOX_VERSION}/linux-x86_64/en-US/firefox-${FIREFOX_VERSION}.tar.xz" \
+ && echo "${FIREFOX_SHA256}  /tmp/firefox.tar.xz" | sha256sum -c - \
+ && tar -xJf /tmp/firefox.tar.xz -C /opt \
+ && rm /tmp/firefox.tar.xz \
+ && curl -fsSL "https://nexus.void42.internal/repository/github-releases/mozilla/geckodriver/releases/download/v${GECKODRIVER_VERSION}/geckodriver-v${GECKODRIVER_VERSION}-linux64.tar.gz" \
+    | tar -xz -C /usr/local/bin geckodriver
+ENV FIREFOX_BIN=/opt/firefox/firefox
+ENV GECKODRIVER_BIN=/usr/local/bin/geckodriver
+
+# The extension those tests install: fontem-browser-extension at the commit in
+# extension.ref, which CI checks out next to this Dockerfile. Bumping that file
+# is how a new extension release reaches the gate.
+COPY extension/src extension/src
+ENV EXTENSION_SRC=/app/extension/src
+
 # The browsers and ffmpeg Playwright downloaded are in no package database:
 # declare them for the image SBOM (docker-build-sign's coverage check).
 COPY sbom-declare.py /tmp/sbom-declare.py
@@ -79,4 +103,4 @@ RUN mkdir -p /usr/share/void42/sbom \
 # image by hand.
 ENV BASE_URL=https://fontem.testing.void42.internal
 
-CMD ["npx", "playwright", "test", "--project=chromium"]
+CMD ["npx", "playwright", "test", "--project=chromium", "--project=extensions"]
