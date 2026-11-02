@@ -334,8 +334,17 @@ ignore:
       72784a2e-fdbc-4af1-80c0-570493406047 — a dossier id. Same mechanism,
       different surface, and the narrow url_regex is what turned a UUID
       into a blocking High.
+      2026-11-02, the tripwire fired at 140 > 40: the rule's detector, rerun
+      over every one of dast's 132 sitemap shards, finds 133 hits, 127 of
+      them in the one new shard sitemap-lobbyists.xml (fontem-api's SEO
+      work, 2026-10-29). Those are EU Transparency Register ids, the public
+      identifier of each lobbyist, e.g. 44781354710-39 and 4051387103194:
+      eleven to thirteen digits plus a check pair, with a card-shaped prefix
+      and a Luhn pass by chance across ~17k ids. The other six are UUID
+      digit runs in the company, authority and contract shards, as before.
     added: 2026-09-04
     rescoped: 2026-09-26
+    retriaged: 2026-11-02
     # Was scoped to /sitemap-(companies|authorities)-[A-Z]{3}\\.xml$ on the
     # principle that PII elsewhere must fail the gate. That principle is
     # right for PII in general and wrong for THIS rule, which cannot detect
@@ -347,11 +356,13 @@ ignore:
     # response — is not detected by this rule at any scope, so nothing is
     # given up here. Those would need their own rule, which is worth doing
     # separately.
-    max_instances: 40
-    # 8 observed 2026-09-25 (7 sitemap, 1 dossier id). Sized at 40 so the
-    # corpus can grow without re-triage while a class change — a sudden
-    # spread across many endpoints — still trips the tripwire and forces
-    # somebody to look rather than being absorbed silently.
+    max_instances: 200
+    # 140 observed 2026-11-01, 133 of them accounted for in the sitemaps
+    # (127 in the lobbyist shard). 8 on 2026-09-25, when this was sized at
+    # 40. Sized so the corpus can grow without re-triage while a class
+    # change — a sudden spread across many endpoints — still trips the
+    # tripwire and forces somebody to look rather than being absorbed
+    # silently.
 
   - alert: Cross-Domain Misconfiguration
     reason: >-
