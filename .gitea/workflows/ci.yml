@@ -75,6 +75,21 @@ jobs:
           project-name: fontem-smoke-tests
           project-version: ${{ github.sha }}
 
+      # The extension tests/extensions.spec.js installs. Pinned, so the gate
+      # tests the version people get, and bumping extension.ref is a commit
+      # that builds a new image and runs the gate.
+      - name: Fetch the browser extension (extension.ref)
+        env:
+          REG_USER: ${{ secrets.REGISTRY_USER }}
+          REG_PASS: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          git clone --quiet \
+            "http://${REG_USER}:${REG_PASS}@gitea-http.dev-tools.svc.cluster.local:3000/fontem/fontem-browser-extension.git" \
+            extension
+          git -C extension checkout --quiet "$(cat extension.ref)"
+          rm -rf extension/.git
+
       - id: image
         name: Build, push, sign, attest
         uses: ./.ci-actions/actions/docker-build-sign

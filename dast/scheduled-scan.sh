@@ -93,7 +93,7 @@ log "Running smoke suite through the ZAP proxy (passive scan)"
 # throws away — the first run in-cluster reported "72 did not run" and
 # there was nothing left in the log to say why.
 BASE_URL="$TARGET" PLAYWRIGHT_PROXY="$ZAP" \
-    npx playwright test --project=chromium --grep-invert "ASSIST" \
+    npx playwright test --project=chromium --project=extensions --grep-invert "ASSIST" \
     > "$WORK/playwright.log" 2>&1 || true
 tail -40 "$WORK/playwright.log" || true
 

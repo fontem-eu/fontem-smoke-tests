@@ -161,7 +161,7 @@ spec:
           # the container only has to run the suite and exit non-zero on
           # failure. (The old CronJob wrapped this in a script purely to
           # push an Uptime-Kuma heartbeat, which a gate does not need.)
-          command: ["npx", "playwright", "test", "--project=chromium"]
+          command: ["npx", "playwright", "test", "--project=chromium", "--project=extensions"]
           env:
             - name: BASE_URL
               value: "${E2E_BASE_URL}"
