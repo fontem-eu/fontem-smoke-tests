@@ -37,7 +37,8 @@ const PROXY = process.env.PLAYWRIGHT_PROXY || ''
 const EMAIL = process.env.TEST_EMAIL || 'researcher@fontem.eu'
 const PASSWORD = process.env.TEST_PASSWORD || 'TestPass123!'
 const RUN = String(Date.now())
-const PERMISSIONS = ['contextMenus', 'activeTab', 'scripting']
+// A set: browsers don't promise an order.
+const PERMISSIONS = ['activeTab', 'contextMenus', 'scripting']
 const CHECK = 'ask-dargle-check'
 const ABOUT = 'ask-dargle-about'
 
@@ -125,7 +126,7 @@ test.describe('The browser extension', () => {
       const running = await launch(profile, prepared())
       try {
         const manifest = await running.worker.evaluate(() => chrome.runtime.getManifest())
-        expect(manifest.permissions).toEqual(PERMISSIONS)
+        expect([...manifest.permissions].sort()).toEqual(PERMISSIONS)
         expect(manifest.host_permissions ?? []).toEqual([])
         const menu = await running.worker.evaluate((id) => new Promise((resolve) => {
           chrome.contextMenus.update(id, { enabled: true }, () => resolve(chrome.runtime.lastError?.message ?? 'there'))
@@ -255,7 +256,7 @@ test.describe('The browser extension', () => {
           const p = WebExtensionPolicy.getByID(arguments[0])
           return { active: p.active, permissions: [...p.permissions], origins: p.allowedOrigins.patterns.map((m) => m.pattern) }`, addon)
         expect(policy.active).toBe(true)
-        expect(policy.permissions).toEqual(PERMISSIONS)
+        expect([...policy.permissions].sort()).toEqual(PERMISSIONS)
         // Its own files, and no site.
         expect(policy.origins.filter((o) => !o.startsWith('moz-extension://'))).toEqual([])
 
