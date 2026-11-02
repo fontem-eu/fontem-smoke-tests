@@ -183,5 +183,9 @@ spec:
             # Chromium compiling a ~40MB DuckDB wasm plus the app itself is
             # CPU-bound; at 250m the ARTICLE tests starved and flaked. The
             # gate runs one job at a time, so this is burst, not footprint.
-            requests: { memory: "2Gi", cpu: "2" }
+            # Memory peaks at 1074 MiB with both browsers (measured 2026-11-02,
+            # max over 3 days of gates). Asking for 2Gi left the pod Pending
+            # for an hour on nodes with gigabytes really free, and the gate
+            # timed out with no test run (promote 2857, 2861).
+            requests: { memory: "1200Mi", cpu: "2" }
             limits: { memory: "4Gi", cpu: "4" }
