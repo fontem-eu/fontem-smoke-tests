@@ -20,6 +20,12 @@
  *            visitor's answer, and lets out one the check held.
  *   ASK-08 — the same, in the browser: an administrator's answer page has
  *            the moderation controls, and removing takes the answer down.
+ *   ASK-09 — /ask, where the browser extension and the phone's share sheet
+ *            send selected text: a visitor is told it will be public and
+ *            chooses; signed in, "Is this correct?" asks at once; the text
+ *            leaves the address bar either way.
+ *   ASK-10 — the share target: the manifest registers /ask, and the page is
+ *            kept out of indexes.
  *
  * The administrator is the briefings fixture's identity, which the gate's
  * seed-briefings step makes an admin and whose token it hands over
@@ -356,5 +362,61 @@ test.describe('Ask Dargle', () => {
       await ctx.close()
       await sweepVisitorAnswers(request, [open.id])
     }
+  })
+
+  test('ASK-09: selected text arriving at /ask', async ({ browser, page, request }) => {
+    const claim = `E2E-SCENARIO: ask-anonymous ${RUN} Spain got the most.`
+    const fragment = new URLSearchParams({ quote: claim, source: 'https://news.example/article', auto: '1' })
+    const made = []
+
+    const ctx = await signedOut(browser)
+    const visitor = await ctx.newPage()
+    try {
+      await visitor.goto(`/ask#${fragment}`)
+      // A visitor is never asked for: they see it would be public, and choose.
+      await expect(visitor.getByTestId('ask-public-notice')).toContainText('public', { timeout: 20_000 })
+      await expect(visitor.getByTestId('ask-answer')).toHaveCount(0)
+      await expect(visitor.getByTestId('ask-quote')).toHaveValue(claim)
+      await expect(visitor.getByTestId('ask-source')).toContainText('https://news.example/article')
+      expect(new URL(visitor.url()).hash, 'the text leaves the address bar').toBe('')
+      await visitor.getByTestId('ask-publicly').click()
+      const panel = visitor.getByTestId('ask-answer')
+      await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error|declined/)
+      const body = await visitor.getByTestId('ask-body').textContent().catch(() => '')
+      test.skip(!body.includes('MOCK-'), 'signed-out answers are not on the scripted model here (ask.anonModelId)')
+      const path = await visitor.getByTestId('ask-open-answer').getAttribute('href')
+      made.push(path.split('/').pop())
+      const kept = await (await request.get(`/capi/answers/${made[0]}`)).json()
+      expect(kept.quote).toBe(claim)
+      expect(kept.source_url).toBe('https://news.example/article')
+    } finally {
+      await ctx.close()
+      await sweepVisitorAnswers(request, made)
+    }
+
+    // Signed in, the extension's "Is this correct?" asks at once, privately.
+    await asScripted(request, async (headers, mine) => {
+      const signedIn = new URLSearchParams({
+        quote: `E2E-SCENARIO: ask-check ${RUN} Mock claim.`, source: 'https://news.example/article', auto: '1' })
+      await page.goto(`/ask#${signedIn}`)
+      const panel = page.getByTestId('ask-answer')
+      await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
+      expect(await panel.getAttribute('data-state')).toBe('done')
+      expect(new URL(page.url()).hash).toBe('')
+      await expect(page.getByTestId('ask-verdict-cant_check')).toBeVisible()
+      await expect(page.getByTestId('ask-kept')).toContainText('only to you')
+      mine.push((await page.getByTestId('ask-open-answer').getAttribute('href')).split('/').pop())
+      expect((await request.get(`/capi/answers/${mine[0]}`, { headers })).status()).toBe(200)
+    })
+  })
+
+  test('ASK-10: the phone share target is registered, and /ask stays out of indexes', async ({ request }) => {
+    const manifest = await (await request.get('/manifest.json')).json()
+    expect(manifest.share_target).toEqual({
+      action: '/ask', method: 'GET', params: { title: 'title', text: 'text', url: 'url' } })
+    const shared = await request.get('/ask?text=' + encodeURIComponent('A claim.'))
+    expect(shared.status()).toBe(200)
+    expect(shared.headers()['x-robots-tag']).toBe('noindex')
+    expect((await request.get('/robots.txt').then((r) => r.text()))).toContain('Disallow: /ask')
   })
 })
