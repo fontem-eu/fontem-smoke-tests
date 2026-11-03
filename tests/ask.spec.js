@@ -31,6 +31,8 @@
  *            kept out of indexes.
  *   ASK-11 — a visitor's allowance: three windows, spent by questions and by new
  *            versions; a signed-in user has none.
+ *   ASK-13 — the calculator's sandbox end to end: Python reads a look-up's file,
+ *            and the run finds no network and no /proc.
  *   ASK-12 — signing in claims what the browser asked: it becomes the account's,
  *            and the administrators can no longer read it.
  *
@@ -593,6 +595,21 @@ test.describe('Ask Dargle', () => {
       }
     } finally {
       await request.delete(url, { headers }).catch(() => {})
+    }
+  })
+
+  test("ASK-13: the calculator runs Python on a look-up's file, and the door is locked", async ({ request }) => {
+    const asked = await visitorAnswer(request, `E2E-SCENARIO: ask-sandbox ${RUN}?`)
+    test.skip(asked.status === 429, 'the visitor allowance is spent here')
+    expect(asked.id).toBeTruthy()
+    try {
+      const body = asked.by.ask_done?.body || ''
+      test.skip(!body.includes('MOCK-'), 'signed-out answers are not on the scripted model here (ask.anonModelId)')
+      // pandas read the look-up's file (3 rows); the run itself tried the
+      // network and /proc and reports what happened (mock_llm _SANDBOX_PROBE).
+      expect(body).toContain('3 network-refused files-refused')
+    } finally {
+      await sweepVisitorAnswers(request, [asked.id])
     }
   })
 })
