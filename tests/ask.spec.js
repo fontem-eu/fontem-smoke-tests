@@ -188,6 +188,10 @@ test.describe('Ask Dargle', () => {
       expect(first.visibility).toBe('private')
       expect(first.can.publish).toBe(true)
       expect(first.current.charts[0].spec.chart).toBe('bar_h')
+      // The scripted model says something before each tool, as real ones do:
+      // only what follows the last tool call is the answer.
+      expect(first.current.body_md).toContain('MOCK-OK')
+      expect(first.current.body_md).not.toContain('MOCK-NARRATION')
       // Private: nobody else can even find it.
       const outsider = await request.get(`/capi/answers/${id}`)
       expect(outsider.status()).toBe(404)
@@ -262,6 +266,9 @@ test.describe('Ask Dargle', () => {
       if (await panel.getAttribute('data-state') === 'lookup') await page.getByTestId('ask-instead').click()
       await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
       expect(await panel.getAttribute('data-state')).toBe('done')
+      await expect(page.getByTestId('ask-body')).toContainText('MOCK-OK')
+      await expect(page.getByTestId('ask-body')).not.toContainText('MOCK-NARRATION')
+      await expect(page.getByTestId('ask-dismiss'), 'the results sit below: nothing to hide').toHaveCount(0)
       const path = await page.getByTestId('ask-open-answer').getAttribute('href')
       made.push(path.split('/').pop())
       await expect(page.getByTestId('ask-kept')).toContainText('only to you')
