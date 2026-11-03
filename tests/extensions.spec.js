@@ -6,9 +6,9 @@
  * contract: these are what notice a change to /ask breaking them before it
  * reaches production.
  *
- *   EXT-CHROMIUM-01 — installs with only its declared permissions; the menu
- *                     action opens /ask with the selection, and a visitor is
- *                     told it would be public and is not asked for.
+ *   EXT-CHROMIUM-01 — installs with only its declared permissions; "Ask about
+ *                     this" opens /ask with the selection, tells a visitor what
+ *                     asking means, and waits for them.
  *   EXT-CHROMIUM-02 — signed in, "Is this correct?" is answered at once and
  *                     kept privately; "Ask about this" waits for the reader.
  *   EXT-FIREFOX-01  — the same install, through Firefox's real right-click
@@ -22,7 +22,7 @@
  *
  * Answers run on the scripted model, picked with E2E-SCENARIO in the text.
  * Where it isn't enabled (dast, whose models are real) the -02 tests skip, and
- * nothing here runs a model: -01 stops at the visitor's choice.
+ * nothing here runs a model: -01 uses "Ask about this", which waits for the reader.
  */
 import { test, expect, chromium } from '@playwright/test'
 import fs from 'node:fs'
@@ -120,7 +120,7 @@ test.describe('The browser extension', () => {
       return opened
     }
 
-    test('EXT-CHROMIUM-01: installed, it sends a selection to /ask, and a visitor chooses', async () => {
+    test('EXT-CHROMIUM-01: installed, it sends a selection to /ask, and waits for a visitor to ask', async () => {
       sourceOr(test.skip)
       const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-profile-'))
       const running = await launch(profile, prepared())
@@ -134,13 +134,13 @@ test.describe('The browser extension', () => {
         expect(menu, 'the menu item was made on install').toBe('there')
 
         const claim = `Spain got the most ${RUN}.`
-        const page = await fromMenu(running, CHECK, claim, 'https://news.example/article?session=secret#top')
-        await expect(page.getByTestId('ask-public-notice')).toContainText('public', { timeout: 30_000 })
+        const page = await fromMenu(running, ABOUT, claim, 'https://news.example/article?session=secret#top')
+        await expect(page.getByTestId('ask-visitor-notice')).toContainText('private', { timeout: 30_000 })
         await expect(page.getByTestId('ask-quote')).toHaveValue(claim)
         await expect(page.getByTestId('ask-source')).toContainText('https://news.example/article')
         await expect(page.getByTestId('ask-source')).not.toContainText('secret')
         expect(new URL(page.url()).hash, 'the text leaves the address bar').toBe('')
-        // "Is this correct?" asks at once only for someone signed in.
+        // "Ask about this" waits for the reader; no model runs here.
         await expect(page.getByTestId('ask-answer')).toHaveCount(0)
 
         // The toolbar button opens the page too. It reads no selection here:
@@ -170,7 +170,7 @@ test.describe('The browser extension', () => {
           await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
           expect(await panel.getAttribute('data-state')).toBe('done')
           await expect(page.getByTestId('ask-verdict-cant_check')).toBeVisible()
-          await expect(page.getByTestId('ask-kept')).toContainText('only to you')
+          await expect(page.getByTestId('answer-note')).toContainText('Only you')
           made.push(answerId(await page.getByTestId('ask-open-answer').getAttribute('href')))
 
           // "Ask about this" leaves the question to the reader.
@@ -244,7 +244,7 @@ test.describe('The browser extension', () => {
     const textOf = (gecko, testid) => gecko.exec(
       'return document.querySelector(arguments[0])?.textContent ?? null', `[data-testid="${testid}"]`)
 
-    test('EXT-FIREFOX-01: the real menu and toolbar send a selection to /ask, and a visitor chooses', async () => {
+    test('EXT-FIREFOX-01: the real menu and toolbar send a selection to /ask, and wait for a visitor to ask', async () => {
       sourceOr(test.skip)
       firefoxOr(test.skip)
       const claim = `Spain got the most ${RUN}.`
@@ -263,16 +263,16 @@ test.describe('The browser extension', () => {
         const first = (await gecko.tabs())[0]
         await gecko.goto(`${url}?session=secret#top`)
         await selectClaim(gecko)
-        const items = await fromRealMenu(gecko, 'Is this correct')
+        const items = await fromRealMenu(gecko, 'Ask Dargle about this')
         expect(items).toEqual(['Is this correct? Ask Dargle', 'Ask Dargle about this…'])
 
-        await gecko.until('the public notice', () => textOf(gecko, 'ask-public-notice'), 30_000)
+        await gecko.until('the visitor notice', () => textOf(gecko, 'ask-visitor-notice'), 30_000)
         expect(await fieldValue(gecko, 'ask-quote')).toBe(claim)
         const source = await textOf(gecko, 'ask-source')
         expect(source).toContain(url)
         expect(source).not.toContain('secret')
         expect(new URL(await gecko.url()).hash, 'the text leaves the address bar').toBe('')
-        expect(await gecko.find('[data-testid="ask-answer"]'), 'a visitor is not asked for').toBeNull()
+        expect(await gecko.find('[data-testid="ask-answer"]'), '"Ask about this" waits for the reader').toBeNull()
 
         await gecko.switchTo(first)
         await selectClaim(gecko)
@@ -317,7 +317,7 @@ test.describe('The browser extension', () => {
           }, 120_000)
           expect(finished).toBe('done')
           expect(await gecko.find('[data-testid="ask-verdict-cant_check"]')).toBeTruthy()
-          expect(await textOf(gecko, 'ask-kept')).toContain('only to you')
+          expect(await textOf(gecko, 'answer-note')).toContain('Only you')
           const href = await gecko.exec(
             `return document.querySelector('[data-testid="ask-open-answer"]')?.getAttribute('href')`)
           made.push(answerId(href))
