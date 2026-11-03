@@ -246,13 +246,18 @@ test.describe('server-rendered pages', () => {
   test('search works without JavaScript and stays out of indexes', async ({ request }) => {
     // A specific name: a word as common as "gmbh" can hit the search's
     // 5 s budget on a cold cache, and the page then (rightly) lists nothing.
-    const res = await request.get('/search?q=siemens')
-    expect(res.status()).toBe(200)
-    const html = await res.text()
-    expect(html).toContain('action="/search" method="get"')
-    expect(metaOf(html, 'robots')).toBe('noindex, follow')
-    const entityLinks = [...html.matchAll(/href="\/(?:company|authority|contract|lobbyist|grant)\//g)]
-    expect(entityLinks.length, 'results link to entity pages').toBeGreaterThan(0)
+    // Even "siemens" does on a cold database (504 on 2026-11-03, 0.8 s minutes
+    // later). What a timed-out read fetched stays cached, so trying again gets
+    // further: this checks the page, not how warm testing is.
+    await expect(async () => {
+      const res = await request.get('/search?q=siemens')
+      expect(res.status()).toBe(200)
+      const html = await res.text()
+      expect(html).toContain('action="/search" method="get"')
+      expect(metaOf(html, 'robots')).toBe('noindex, follow')
+      const entityLinks = [...html.matchAll(/href="\/(?:company|authority|contract|lobbyist|grant)\//g)]
+      expect(entityLinks.length, 'results link to entity pages').toBeGreaterThan(0)
+    }).toPass({ timeout: 90_000, intervals: [5_000] })
   })
 
   test('the home page says what Dargle is, not "Loading"', async ({ request }) => {
