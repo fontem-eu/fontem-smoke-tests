@@ -5,10 +5,11 @@
  *
  *   ASK-01 — the router: a name stays a lookup, a question is answered, a
  *            greeting is neither. Routing runs no model.
- *   ASK-02 — a signed-out question: the answer streams above the results
- *            and is public at its own address, owned by nobody. An ordinary
- *            account can neither revise nor delete it. (testing and staging
- *            answer visitors with mock-e2e; elsewhere this skips.)
+ *   ASK-02 — a signed-out question: the answer streams above the results and is
+ *            private to this browser. Nobody else, signed in or not, can open it.
+ *            The visitor can make it public from its page, and take it back.
+ *            (testing and staging answer visitors with mock-e2e; elsewhere this
+ *            skips.)
  *   ASK-03 — a signed-in answer is private, with its chart; a new version
  *            from feedback keeps the chart and the first version stays
  *            readable; publishing makes it public, unpublishing private.
@@ -16,22 +17,28 @@
  *   ASK-05 — a visitor's question the check blocks gets no answer.
  *   ASK-06 — signed in, in the browser: the question appears under Answers
  *            in the rail, and its page asks for and shows a new version.
- *   ASK-07 — an administrator removes, restores, revises and deletes a
- *            visitor's answer, and lets out one the check held.
- *   ASK-08 — the same, in the browser: an administrator's answer page has
- *            the moderation controls, and removing takes the answer down.
- *   ASK-09 — /ask, where the browser extension and the phone's share sheet
- *            send selected text: a visitor is told it will be public and
- *            chooses; signed in, "Is this correct?" asks at once; the text
+ *   ASK-07 — an administrator can read, revise and delete a visitor's answer and
+ *            find it in the list of what visitors asked. A signed-in user's private
+ *            answer is a 404 to them, whatever they try; once its owner publishes
+ *            it they can moderate it, and a question the check holds waits for them.
+ *   ASK-08 — the same, in the browser: the tab of what visitors asked, and the
+ *            moderation controls on an answer's page.
+ *   ASK-09 — /ask, where the browser extension and the phone's share sheet send
+ *            selected text: a visitor is told what asking means and that it stays
+ *            private, and "Is this correct?" asks at once for anyone; the text
  *            leaves the address bar either way.
  *   ASK-10 — the share target: the manifest registers /ask, and the page is
  *            kept out of indexes.
+ *   ASK-11 — a visitor's allowance: three windows, spent by questions and by new
+ *            versions; a signed-in user has none.
+ *   ASK-12 — signing in claims what the browser asked: it becomes the account's,
+ *            and the administrators can no longer read it.
  *
  * The administrator is the briefings fixture's identity, which the gate's
  * seed-briefings step makes an admin and whose token it hands over
  * (baseTest.js adminToken). Without one, ASK-07 and ASK-08 skip. Visitors'
- * answers the suite makes are deleted with it, so they do not pile up in
- * testing's and staging's public lists.
+ * answers the suite makes are deleted with their key, so they do not pile up in
+ * the administrators' list.
  *
  * The scripted turns are picked by the marker "E2E-SCENARIO: <name>"
  * (community-api src/assistant/mock_llm.py: ask-research, ask-anonymous,
@@ -77,20 +84,21 @@ async function asScripted(request, body) {
   }
 }
 
-/** Delete visitors' answers as the administrator, where there is one. */
-async function sweepVisitorAnswers(request, ids) {
-  const token = adminToken()
-  if (!token) return
+/** A visitor's key, as a browser would make one: what makes an answer theirs. */
+const visitorKey = (name) => ({ 'X-Visitor-Key': `e2e-${name}-${RUN}-0123456789abcdef` })
+const VISITOR = visitorKey('visitor')
+
+/** Delete a visitor's answers with their key. */
+async function sweepVisitorAnswers(request, ids, headers = VISITOR) {
   for (const id of ids) {
-    await request.delete(`/capi/answers/${id}`, { headers: { Authorization: `Bearer ${token}` } })
-      .catch(() => {})
+    await request.delete(`/capi/answers/${id}`, { headers }).catch(() => {})
   }
 }
 
 /** A visitor's answer made over the API, on the scripted visitor model. */
-async function visitorAnswer(request, question) {
+async function visitorAnswer(request, question, headers = VISITOR) {
   const res = await request.post('/capi/ask/stream', {
-    data: { query: question, route: 'research' }, timeout: 120_000 })
+    headers, data: { query: question, route: 'research' }, timeout: 120_000 })
   if (res.status() !== 200) return { status: res.status() }
   const by = byName(events(await res.text()))
   return { status: 200, id: by.ask_answer?.answer_id, visibility: by.ask_answer?.visibility, by }
@@ -115,10 +123,10 @@ test.describe('Ask Dargle', () => {
     expect((await route('good morning')).answers).toBe(false)
   })
 
-  test("ASK-02: a visitor's answer is public at its own address and nobody's", async ({ browser, request }) => {
+  test("ASK-02: a visitor's answer is private to their browser, and theirs to publish", async ({ browser, request }) => {
     const ctx = await signedOut(browser)
     const page = await ctx.newPage()
-    const made = []
+    let id = null
     try {
       await page.goto('/search')
       await page.getByTestId('search-input').fill(`E2E-SCENARIO: ask-anonymous how many contracts ${RUN}?`)
@@ -137,31 +145,55 @@ test.describe('Ask Dargle', () => {
       expect(await panel.getAttribute('data-state')).toBe('done')
       await expect(body).toContainText('MOCK-OK')
       await expect(page.getByTestId('ask-grounding')).toContainText(/[1-9]\d* of \d+/)
-      await expect(page.getByTestId('ask-kept')).toContainText('public')
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Private')
+      await expect(page.getByTestId('answer-note')).toContainText("Dargle's administrators")
       await expect(page.getByTestId('ask-sign-in')).toBeVisible()
+      await expect(page.getByTestId('ask-allowance')).toContainText('free questions left')
 
       const link = page.getByTestId('ask-open-answer')
       const path = await link.getAttribute('href')
       expect(path).toMatch(/^\/answers\/[0-9a-f-]{36}$/)
-      await link.click()
-      await expect(page.getByTestId('answer-visibility')).toHaveText('Public', { timeout: 20_000 })
-      await expect(page.getByTestId('answer-note')).toContainText('belongs to no one')
-      await expect(page.getByTestId('ask-body')).toContainText('MOCK-OK')
-      await expect(page.getByTestId('answer-revise-panel')).toHaveCount(0)
+      id = path.split('/').pop()
 
-      // Anyone can read it; an ordinary account cannot change it.
-      const id = path.split('/').pop()
-      made.push(id)
-      const anon = await request.get(`/capi/answers/${id}`)
-      expect(anon.status()).toBe(200)
-      expect((await anon.json()).anonymous).toBe(true)
-      const headers = { Authorization: `Bearer ${await bootstrapToken()}` }
-      const revise = await request.post(`/capi/answers/${id}/revise`, { headers, data: { feedback: 'Change it.' } })
-      expect(revise.status()).toBe(403)
-      expect((await request.delete(`/capi/answers/${id}`, { headers })).status()).toBe(403)
+      // Nobody else can open it: not a stranger, not an ordinary account.
+      expect((await request.get(`/capi/answers/${id}`)).status()).toBe(404)
+      const account = { Authorization: `Bearer ${await bootstrapToken()}` }
+      expect((await request.get(`/capi/answers/${id}`, { headers: account })).status()).toBe(404)
+      expect((await request.delete(`/capi/answers/${id}`, { headers: account })).status()).toBe(404)
+
+      // In its browser it is theirs, across pages.
+      await link.click()
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Private', { timeout: 20_000 })
+      await expect(page.getByTestId('ask-body')).toContainText('MOCK-OK')
+      await expect(page.getByTestId('answer-revise-panel')).toBeVisible()
+      const item = page.getByTestId('answers-nav-item').filter({ hasText: `how many contracts ${RUN}` })
+      await expect(item, 'the rail lists a visitor\'s questions too').toBeVisible({ timeout: 20_000 })
+
+      // Going public asks first, then anyone can read it; and it can be taken back.
+      await page.getByTestId('answer-publish').click()
+      await expect(page.getByTestId('answer-publish-dialog')).toContainText('search engines')
+      expect((await request.get(`/capi/answers/${id}`)).status(), 'not until confirmed').toBe(404)
+      await page.getByTestId('answer-publish-confirm').click()
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Public', { timeout: 30_000 })
+      await expect(page.getByTestId('answer-copy-link')).toBeVisible()
+      await expect(item.getByTestId('answers-nav-public')).toBeVisible()
+      const open = await request.get(`/capi/answers/${id}`)
+      expect(open.status()).toBe(200)
+      expect((await open.json()).anonymous).toBe(true)
+      await page.getByTestId('answer-unpublish').click()
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Private', { timeout: 30_000 })
+      expect((await request.get(`/capi/answers/${id}`)).status()).toBe(404)
+
+      await page.getByTestId('answer-delete').click()
+      await page.getByTestId('answer-delete-confirm').click()
+      await expect(page).toHaveURL(/\/answers\?deleted=1$/)
+      id = null
     } finally {
       await ctx.close()
-      await sweepVisitorAnswers(request, made)
+      if (id) {
+        const token = adminToken()
+        if (token) await request.delete(`/capi/answers/${id}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {})
+      }
     }
   })
 
@@ -271,7 +303,14 @@ test.describe('Ask Dargle', () => {
       await expect(page.getByTestId('ask-dismiss'), 'the results sit below: nothing to hide').toHaveCount(0)
       const path = await page.getByTestId('ask-open-answer').getAttribute('href')
       made.push(path.split('/').pop())
-      await expect(page.getByTestId('ask-kept')).toContainText('only to you')
+      await expect(page.getByTestId('answer-note')).toContainText('Only you')
+
+      // It can go public from right here, and comes back the same way.
+      await page.getByTestId('answer-publish').click()
+      await page.getByTestId('answer-publish-confirm').click()
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Public', { timeout: 30_000 })
+      await page.getByTestId('answer-unpublish').click()
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Private', { timeout: 30_000 })
 
       // The rail lists it, and takes you to it.
       const item = page.getByTestId('answers-nav-item').filter({ hasText: `${RUN} in the browser` })
@@ -290,7 +329,7 @@ test.describe('Ask Dargle', () => {
     })
   })
 
-  test("ASK-07: an administrator removes, restores, revises and deletes a visitor's answer", async ({ request }) => {
+  test("ASK-07: an administrator sees visitors' answers, and a user's only once published", async ({ request }) => {
     const token = adminToken()
     test.skip(!token, 'no administrator token in this run')
     const admin = { Authorization: `Bearer ${token}` }
@@ -299,64 +338,112 @@ test.describe('Ask Dargle', () => {
     test.skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
     const made = []
     try {
+      // A visitor's answer: private, and theirs, but the administrators can see it.
       const open = await visitorAnswer(request, `E2E-SCENARIO: ask-anonymous admin check ${RUN}?`)
       test.skip(open.status === 429, 'the visitor allowance is spent here')
       expect(open.id, "a visitor's answer is kept").toBeTruthy()
       made.push(open.id)
-      expect(open.visibility).toBe('public')
+      expect(open.visibility).toBe('private')
 
+      const listed = await (await request.get('/capi/answers/anonymous?limit=100', { headers: admin })).json()
+      expect(listed.items.map((a) => a.id)).toContain(open.id)
       const seen = await (await request.get(`/capi/answers/${open.id}`, { headers: admin })).json()
-      expect(seen.can).toMatchObject({ revise: true, remove: true, delete: true, publish: false })
-
-      const removed = await request.post(`/capi/answers/${open.id}/remove`,
-        { headers: admin, data: { reason: `E2E ${RUN}` } })
-      expect((await removed.json()).visibility).toBe('removed')
-      expect((await request.get(`/capi/answers/${open.id}`)).status(), 'gone from public view').toBe(404)
-      const restored = await request.post(`/capi/answers/${open.id}/restore`, { headers: admin })
-      expect((await restored.json()).visibility).toBe('public')
-      expect((await request.get(`/capi/answers/${open.id}`)).status()).toBe(200)
+      expect(seen.can).toMatchObject({ revise: true, delete: true, publish: false, remove: false })
 
       const revised = await request.post(`/capi/answers/${open.id}/revise`, {
         headers: admin, data: { feedback: `Recount. E2E-SCENARIO: ask-revise ${RUN}` }, timeout: 120_000 })
       expect(revised.status()).toBe(200)
       expect(byName(events(await revised.text())).ask_done?.revision).toBe(2)
-      const now = await (await request.get(`/capi/answers/${open.id}`)).json()
+      const now = await (await request.get(`/capi/answers/${open.id}`, { headers: admin })).json()
       expect(now.revisions.map((r) => r.requested_as)).toEqual(['asker', 'admin'])
-
-      // A question the check holds: answered, listed nowhere, until let out.
-      const held = await visitorAnswer(request, `E2E-MODERATE:review E2E-SCENARIO: ask-anonymous held ${RUN}?`)
-      expect(held.id).toBeTruthy()
-      made.push(held.id)
-      expect(held.visibility).toBe('pending')
-      const queue = await (await request.get('/capi/answers/held', { headers: admin })).json()
-      expect(queue.items.map((a) => a.id)).toContain(held.id)
-      const public1 = await (await request.get('/capi/answers/public?limit=100')).json()
-      expect(public1.items.map((a) => a.id)).not.toContain(held.id)
-      const approved = await request.post(`/capi/answers/${held.id}/restore`, { headers: admin })
-      expect((await approved.json()).visibility).toBe('public')
 
       expect((await request.delete(`/capi/answers/${open.id}`, { headers: admin })).status()).toBe(204)
       expect((await request.get(`/capi/answers/${open.id}`, { headers: admin })).status()).toBe(404)
+
+      // A signed-in user's private answer: as if it did not exist.
+      await asScripted(request, async (headers, mine) => {
+        const res = await request.post('/capi/ask/stream', {
+          headers, data: { query: `E2E-SCENARIO: ask-research private ${RUN}?`, route: 'research' }, timeout: 120_000 })
+        const id = byName(events(await res.text())).ask_answer?.answer_id
+        expect(id).toBeTruthy()
+        mine.push(id)
+        const url = `/capi/answers/${id}`
+        expect((await request.get(url, { headers: admin })).status(), 'an administrator cannot read it').toBe(404)
+        expect((await request.delete(url, { headers: admin })).status(), 'nor delete it').toBe(404)
+        expect((await request.post(`${url}/remove`, { headers: admin, data: { reason: 'x' } })).status(), 'nor remove it').toBe(404)
+        expect((await request.post(`${url}/publish`, { headers: admin })).status(), 'nor publish it').toBe(404)
+        expect((await request.post(`${url}/revise`, { headers: admin, data: { feedback: 'Recount it.' } })).status(), 'nor revise it').toBe(404)
+        for (const list of ['anonymous', 'held', 'public', 'mine']) {
+          const items = (await (await request.get(`/capi/answers/${list}?limit=100`, { headers: admin })).json()).items
+          expect(items.map((a) => a.id), `nor find it in ${list}`).not.toContain(id)
+        }
+
+        // Its owner publishes it: now it can be moderated.
+        expect((await (await request.post(`${url}/publish`, { headers })).json()).visibility).toBe('public')
+        expect((await request.get(url, { headers: admin })).status()).toBe(200)
+        const removed = await request.post(`${url}/remove`, { headers: admin, data: { reason: `E2E ${RUN}` } })
+        expect((await removed.json()).visibility).toBe('removed')
+        expect((await request.get(url)).status(), 'gone from public view').toBe(404)
+        const restored = await request.post(`${url}/restore`, { headers: admin })
+        expect((await restored.json()).visibility).toBe('public')
+        expect((await request.get(url)).status()).toBe(200)
+
+        // Its owner takes it back: closed to the administrators again.
+        expect((await (await request.post(`${url}/unpublish`, { headers })).json()).visibility).toBe('private')
+        expect((await request.get(url, { headers: admin })).status()).toBe(404)
+
+        // A question the check holds waits for them, listed nowhere public.
+        const res2 = await request.post('/capi/ask/stream', {
+          headers, data: { query: `E2E-MODERATE:review E2E-SCENARIO: ask-research held ${RUN}?`, route: 'research' }, timeout: 120_000 })
+        const heldId = byName(events(await res2.text())).ask_answer?.answer_id
+        expect(heldId).toBeTruthy()
+        mine.push(heldId)
+        const put = await request.post(`/capi/answers/${heldId}/publish`, { headers })
+        expect((await put.json()).visibility).toBe('pending')
+        const queue = await (await request.get('/capi/answers/held?limit=100', { headers: admin })).json()
+        expect(queue.items.map((a) => a.id)).toContain(heldId)
+        const pub = await (await request.get('/capi/answers/public?limit=100')).json()
+        expect(pub.items.map((a) => a.id)).not.toContain(heldId)
+        const approved = await request.post(`/capi/answers/${heldId}/restore`, { headers: admin })
+        expect((await approved.json()).visibility).toBe('public')
+      })
     } finally {
       await sweepVisitorAnswers(request, made)
       await request.put('/capi/assist/models', { headers: admin, data: { model_id: 'qwen3-1.7b' } }).catch(() => {})
     }
   })
 
-  test("ASK-08: an administrator's answer page carries the moderation controls", async ({ browser, request }) => {
+  test("ASK-08: an administrator's answers page and the moderation controls", async ({ browser, request }) => {
     const token = adminToken()
     test.skip(!token, 'no administrator token in this run')
-    const open = await visitorAnswer(request, `E2E-SCENARIO: ask-anonymous admin page ${RUN}?`)
+    const question = `E2E-SCENARIO: ask-anonymous admin page ${RUN}?`
+    const open = await visitorAnswer(request, question)
     test.skip(open.status === 429, 'the visitor allowance is spent here')
     expect(open.id).toBeTruthy()
     const ctx = await signedOut(browser)
     try {
       await ctx.addInitScript((t) => { globalThis.__FONTEM_BOOTSTRAP_TOKEN__ = t }, token)
       const page = await ctx.newPage()
-      await page.goto(`/answers/${open.id}`)
-      await expect(page.getByTestId('answer-visibility')).toHaveText('Public', { timeout: 20_000 })
+
+      // What visitors asked has a tab of its own.
+      await page.goto('/answers?tab=anonymous')
+      await expect(page.getByTestId('answers-tab-anonymous')).toBeVisible({ timeout: 20_000 })
+      const row = page.getByTestId('answers-item').filter({ hasText: question })
+      await expect(row).toBeVisible({ timeout: 20_000 })
+      await expect(row).toContainText('Private')
+      await row.getByRole('link').click()
+
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Private', { timeout: 20_000 })
+      await expect(page.getByTestId('answer-note')).toContainText('without an account')
       await expect(page.getByTestId('answer-revise-panel')).toBeVisible()
-      await expect(page.getByTestId('answer-publish')).toHaveCount(0)
+      await expect(page.getByTestId('answer-publish'), 'it is not theirs to publish').toHaveCount(0)
+      await expect(page.getByTestId('answer-remove'), 'nothing public to remove').toHaveCount(0)
+
+      // Its visitor publishes it: now it can be taken down.
+      const published = await request.post(`/capi/answers/${open.id}/publish`, { headers: VISITOR })
+      expect((await published.json()).visibility).toBe('public')
+      await page.reload()
+      await expect(page.getByTestId('answer-visibility')).toHaveText('Public', { timeout: 20_000 })
       await page.getByTestId('answer-remove-reason').fill(`E2E ${RUN}`)
       await page.getByTestId('answer-remove').click()
       await expect(page.getByTestId('answer-visibility')).toHaveText('Removed')
@@ -373,45 +460,58 @@ test.describe('Ask Dargle', () => {
 
   test('ASK-09: selected text arriving at /ask', async ({ browser, page, request }) => {
     const claim = `E2E-SCENARIO: ask-anonymous ${RUN} Spain got the most.`
-    const fragment = new URLSearchParams({ quote: claim, source: 'https://news.example/article', auto: '1' })
+    const source = 'https://news.example/article'
     const made = []
 
     const ctx = await signedOut(browser)
     const visitor = await ctx.newPage()
+    let keyHeader = null
     try {
-      await visitor.goto(`/ask#${fragment}`)
-      // A visitor is never asked for: they see it would be public, and choose.
-      await expect(visitor.getByTestId('ask-public-notice')).toContainText('public', { timeout: 20_000 })
+      // "Ask about this" waits: a visitor sees what asking means, and asks.
+      await visitor.goto(`/ask#${new URLSearchParams({ quote: claim, source })}`)
+      await expect(visitor.getByTestId('ask-visitor-notice')).toContainText('private', { timeout: 20_000 })
       await expect(visitor.getByTestId('ask-answer')).toHaveCount(0)
       await expect(visitor.getByTestId('ask-quote')).toHaveValue(claim)
-      await expect(visitor.getByTestId('ask-source')).toContainText('https://news.example/article')
+      await expect(visitor.getByTestId('ask-source')).toContainText(source)
       expect(new URL(visitor.url()).hash, 'the text leaves the address bar').toBe('')
-      await visitor.getByTestId('ask-publicly').click()
+      await visitor.getByTestId('ask-submit').click()
       const panel = visitor.getByTestId('ask-answer')
       await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error|declined/)
       const body = await visitor.getByTestId('ask-body').textContent().catch(() => '')
       test.skip(!body.includes('MOCK-'), 'signed-out answers are not on the scripted model here (ask.anonModelId)')
+      const key = await visitor.evaluate(() => localStorage.getItem('dargle-visitor-key'))
+      expect(key, 'the browser keeps a key').toBeTruthy()
+      keyHeader = { 'X-Visitor-Key': key }
       const path = await visitor.getByTestId('ask-open-answer').getAttribute('href')
       made.push(path.split('/').pop())
-      const kept = await (await request.get(`/capi/answers/${made[0]}`)).json()
+      const kept = await (await request.get(`/capi/answers/${made[0]}`, { headers: keyHeader })).json()
       expect(kept.quote).toBe(claim)
-      expect(kept.source_url).toBe('https://news.example/article')
+      expect(kept.source_url).toBe(source)
+      expect(kept.visibility).toBe('private')
+
+      // "Is this correct?" asks at once, for a visitor too: it stays private.
+      await visitor.goto(`/ask#${new URLSearchParams({ quote: claim, source, auto: '1' })}`)
+      const again = visitor.getByTestId('ask-answer')
+      await expect.poll(() => again.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
+      expect(new URL(visitor.url()).hash).toBe('')
+      await expect(visitor.getByTestId('answer-visibility')).toHaveText('Private')
+      made.push((await visitor.getByTestId('ask-open-answer').getAttribute('href')).split('/').pop())
     } finally {
       await ctx.close()
-      await sweepVisitorAnswers(request, made)
+      if (keyHeader) await sweepVisitorAnswers(request, made, keyHeader)
     }
 
-    // Signed in, the extension's "Is this correct?" asks at once, privately.
+    // Signed in, the same, and nothing to explain.
     await asScripted(request, async (headers, mine) => {
       const signedIn = new URLSearchParams({
-        quote: `E2E-SCENARIO: ask-check ${RUN} Mock claim.`, source: 'https://news.example/article', auto: '1' })
+        quote: `E2E-SCENARIO: ask-check ${RUN} Mock claim.`, source, auto: '1' })
       await page.goto(`/ask#${signedIn}`)
       const panel = page.getByTestId('ask-answer')
       await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
       expect(await panel.getAttribute('data-state')).toBe('done')
       expect(new URL(page.url()).hash).toBe('')
       await expect(page.getByTestId('ask-verdict-cant_check')).toBeVisible()
-      await expect(page.getByTestId('ask-kept')).toContainText('only to you')
+      await expect(page.getByTestId('answer-note')).toContainText('Only you')
       mine.push((await page.getByTestId('ask-open-answer').getAttribute('href')).split('/').pop())
       expect((await request.get(`/capi/answers/${mine[0]}`, { headers })).status()).toBe(200)
     })
@@ -425,5 +525,66 @@ test.describe('Ask Dargle', () => {
     expect(shared.status()).toBe(200)
     expect(shared.headers()['x-robots-tag']).toBe('noindex')
     expect((await request.get('/robots.txt').then((r) => r.text()))).toContain('Disallow: /ask')
+  })
+
+  test("ASK-11: a visitor's allowance has three windows, and a new version spends it", async ({ request }) => {
+    const left = async () => (await (await request.get('/capi/ask/allowance')).json())
+    const before = await left()
+    expect(before.signed_in).toBe(false)
+    expect(before.windows.map((w) => w.window)).toEqual(['day', 'week', 'month'])
+    // 3, 10 and 20, times whatever this environment multiplies every limit by.
+    const [day, week, month] = before.windows.map((w) => w.limit)
+    expect([week / day, month / day].map((n) => Math.round(n * 3))).toEqual([10, 20])
+
+    const key = visitorKey('allowance')
+    const made = []
+    try {
+      const asked = await visitorAnswer(request, `E2E-SCENARIO: ask-anonymous allowance ${RUN}?`, key)
+      test.skip(asked.status === 429, 'the visitor allowance is spent here')
+      expect(asked.id).toBeTruthy()
+      made.push(asked.id)
+      const afterQuestion = await left()
+      expect(afterQuestion.windows[0].remaining, 'a question spends one').toBeLessThan(before.windows[0].remaining)
+
+      const revised = await request.post(`/capi/answers/${asked.id}/revise`, {
+        headers: key, data: { feedback: `Recount, please. E2E-SCENARIO: ask-revise ${RUN}` }, timeout: 120_000 })
+      expect(revised.status(), 'a visitor can revise their own').toBe(200)
+      await revised.text()
+      const afterRevision = await left()
+      expect(afterRevision.windows[0].remaining, 'a new version spends one too')
+        .toBeLessThan(afterQuestion.windows[0].remaining)
+
+      // A signed-in user has no quota at all.
+      const headers = { Authorization: `Bearer ${await bootstrapToken()}` }
+      const signedIn = await (await request.get('/capi/ask/allowance', { headers })).json()
+      expect(signedIn).toEqual({ signed_in: true, unlimited: true })
+    } finally {
+      await sweepVisitorAnswers(request, made, key)
+    }
+  })
+
+  test('ASK-12: signing in claims what the browser asked', async ({ request }) => {
+    const key = visitorKey('claim')
+    const asked = await visitorAnswer(request, `E2E-SCENARIO: ask-anonymous claim ${RUN}?`, key)
+    test.skip(asked.status === 429, 'the visitor allowance is spent here')
+    expect(asked.id).toBeTruthy()
+    const url = `/capi/answers/${asked.id}`
+    const mineOf = async (headers) => (await (await request.get('/capi/answers/mine?limit=100', { headers })).json()).items.map((a) => a.id)
+    expect(await mineOf(key)).toContain(asked.id)
+
+    const headers = { Authorization: `Bearer ${await bootstrapToken()}` }
+    try {
+      const claimed = await request.post('/capi/answers/claim', { headers: { ...headers, ...key } })
+      expect((await claimed.json()).claimed).toBe(1)
+      expect(await mineOf(headers), "it is the account's now").toContain(asked.id)
+      expect((await request.get(url, { headers: key })).status(), 'the key no longer opens it').toBe(404)
+      const token = adminToken()
+      if (token) {
+        expect((await request.get(url, { headers: { Authorization: `Bearer ${token}` } })).status(),
+          "and it is a user's private answer: closed to the administrators").toBe(404)
+      }
+    } finally {
+      await request.delete(url, { headers }).catch(() => {})
+    }
   })
 })
