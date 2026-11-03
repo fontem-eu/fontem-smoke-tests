@@ -422,7 +422,12 @@ test.describe('Ask Dargle', () => {
     expect(open.id).toBeTruthy()
     const ctx = await signedOut(browser)
     try {
-      await ctx.addInitScript((t) => { globalThis.__FONTEM_BOOTSTRAP_TOKEN__ = t }, token)
+      // An administrator's browser as it comes back from a refresh. A bootstrap
+      // token alone does not say who it is, and the tabs are drawn from who it
+      // is. Only the page reads this `user`: the API goes by the token.
+      await ctx.route('**/capi/auth/refresh', (route) => route.fulfill({
+        json: { access_token: token, token_type: 'bearer', user: { name: 'e2e', trust_level: 'admin' } },
+      }))
       const page = await ctx.newPage()
 
       // What visitors asked has a tab of its own.
@@ -490,12 +495,15 @@ test.describe('Ask Dargle', () => {
       expect(kept.visibility).toBe('private')
 
       // "Is this correct?" asks at once, for a visitor too: it stays private.
-      await visitor.goto(`/ask#${new URLSearchParams({ quote: claim, source, auto: '1' })}`)
-      const again = visitor.getByTestId('ask-answer')
+      // In a new tab, as the extension opens it: going to the same page by its
+      // fragment alone would not load anything.
+      const tab = await ctx.newPage()
+      await tab.goto(`/ask#${new URLSearchParams({ quote: claim, source, auto: '1' })}`)
+      const again = tab.getByTestId('ask-answer')
       await expect.poll(() => again.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
-      expect(new URL(visitor.url()).hash).toBe('')
-      await expect(visitor.getByTestId('answer-visibility')).toHaveText('Private')
-      made.push((await visitor.getByTestId('ask-open-answer').getAttribute('href')).split('/').pop())
+      expect(new URL(tab.url()).hash).toBe('')
+      await expect(tab.getByTestId('answer-visibility')).toHaveText('Private')
+      made.push((await tab.getByTestId('ask-open-answer').getAttribute('href')).split('/').pop())
     } finally {
       await ctx.close()
       if (keyHeader) await sweepVisitorAnswers(request, made, keyHeader)
