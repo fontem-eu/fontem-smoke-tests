@@ -260,6 +260,16 @@ test.describe('Ask Dargle', () => {
       const old = await (await request.get(`/capi/answers/${id}?revision=1`, { headers })).json()
       expect(old.current.body_md).toContain('MOCK-OK: the answer is')
 
+      // Another version: the request before it reaches the model too, through the
+      // real API and database. The scripted model says whether it could see it.
+      const again = await request.post(`/capi/answers/${id}/revise`, {
+        headers, data: { feedback: `Shorter now. E2E-SCENARIO: ask-revise-again ${RUN}` }, timeout: 120_000 })
+      expect(again.status()).toBe(200)
+      const third = await (await request.get(`/capi/answers/${id}`, { headers })).json()
+      expect(third.current.body_md, 'the earlier request is in the message').toContain('the earlier request in view')
+      expect(third.current.charts.map((c) => c.name)).toEqual(first.current.charts.map((c) => c.name))
+      expect(third.revisions.map((r) => r.n)).toEqual([1, 2, 3])
+
       const published = await request.post(`/capi/answers/${id}/publish`, { headers })
       expect(published.status()).toBe(200)
       expect((await published.json()).visibility).toBe('public')
