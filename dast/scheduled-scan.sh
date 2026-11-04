@@ -93,9 +93,18 @@ log "Running smoke suite through the ZAP proxy (passive scan)"
 # throws away — the first run in-cluster reported "72 did not run" and
 # there was nothing left in the log to say why.
 BASE_URL="$TARGET" PLAYWRIGHT_PROXY="$ZAP" \
-    npx playwright test --project=chromium --project=extensions --grep-invert "ASSIST" \
+    npx playwright test --project=chromium --grep-invert "ASSIST" \
     > "$WORK/playwright.log" 2>&1 || true
 tail -40 "$WORK/playwright.log" || true
+
+# The installed browser extension, against this environment. Not through ZAP:
+# all four tests failed there (dast-release-11021858) and passed run directly, and
+# an extension only opens the /ask page the suite above already sends through it.
+# A check like the suite, so it says what happened and decides nothing here.
+log "Running the browser extension tests (not through ZAP)"
+BASE_URL="$TARGET" npx playwright test --project=extensions --reporter=list \
+    > "$WORK/extensions.log" 2>&1 || true
+tail -14 "$WORK/extensions.log" || true
 
 # A scan is only as good as the traffic it saw. ZAP finding nothing
 # because the suite never exercised the app is not a clean bill of
