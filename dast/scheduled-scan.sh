@@ -39,6 +39,18 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
 mkdir -p "$WORK"
 
+# ── A fresh ZAP ──────────────────────────
+# Every scan starts one. This Deployment is long-lived and its HTTP client leaks
+# pooled connections: on 2026-11-04 its proxy threads had waited two hours for a
+# connection while its API answered normally, so the next scan looked up but
+# fetched nothing. Exits on shutdown, and the Deployment brings it back.
+log "Restarting ZAP"
+curl -sf --max-time 10 "$ZAP/JSON/core/action/shutdown/" >/dev/null 2>&1 || true
+for _ in $(seq 1 24); do
+    curl -sf --max-time 3 "$ZAP/JSON/core/view/version/" >/dev/null 2>&1 || break
+    sleep 5
+done
+
 # ── Wait for ZAP ────────────────────────────────────────────
 log "Waiting for ZAP at $ZAP"
 for _ in $(seq 1 60); do
@@ -75,6 +87,11 @@ curl -sf --max-time 30 "$ZAP/JSON/context/action/includeInContext/?contextName=D
 curl -sf --max-time 30 "$ZAP/JSON/pscan/action/setScanOnlyInScope/?onlyInScope=true" >/dev/null \
     || { log "FATAL: could not restrict passive scanning to scope"; exit 1; }
 log "Scope limited to $TARGET (passive scanning in-scope only)"
+
+# Its API answering doesn't mean it can fetch anything. Say so in a minute, rather
+# than spend the job's whole deadline on pages that time out.
+curl -sk -o /dev/null --max-time 60 -x "$ZAP" "$TARGET/" \
+    || { log "FATAL: ZAP cannot fetch $TARGET through its proxy"; exit 1; }
 
 # ── Traffic: drive the smoke suite through the proxy ────────
 log "Ensuring test users exist"
