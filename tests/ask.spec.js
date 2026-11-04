@@ -626,4 +626,20 @@ test.describe('Ask Dargle', () => {
       await sweepVisitorAnswers(request, [asked.id])
     }
   })
+
+  // The refusal is the server's, mocked here: testing and staging answer with the
+  // free local model, so no account there ever reaches the real cap.
+  test("ASK-14: at today's spending cap the page says when, and doesn't offer signing in", async ({ page }) => {
+    const resetAt = Math.floor(Date.now() / 1000) + 3600
+    await page.route('**/capi/ask/stream*', (route) => route.fulfill({
+      status: 429,
+      contentType: 'application/json',
+      body: JSON.stringify({ detail: {
+        reason: 'spend_cap', message: "You have reached today's limit.", reset_at: resetAt } }),
+    }))
+    await page.goto(`/ask#${new URLSearchParams({ quote: `A claim ${RUN}.`, auto: '1' })}`)
+    const refused = page.getByTestId('ask-refused')
+    await expect(refused).toContainText("today's limit")
+    await expect(refused.locator('a')).toHaveCount(0)
+  })
 })
