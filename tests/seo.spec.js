@@ -225,7 +225,7 @@ test.describe('server-rendered pages', () => {
     const html = await (await request.get(p)).text()
     expect(new URL(canonicalOf(html)).pathname).toBe(p)
     expect(html).toMatch(/<h1>[^<]+<\/h1>/)
-    expect(titleOf(html)).not.toMatch(/^Dargle — Argue it/)
+    expect(titleOf(html)).not.toMatch(/^Dargle — check claims/)
     expect(jsonLdTypes(html)).toContain('Organization')
     expect(visibleWords(html), 'a reader without JS must get the page, not a shell').toBeGreaterThan(60)
   })
