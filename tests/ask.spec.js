@@ -114,6 +114,20 @@ function signedOut(browser) {
 test.describe('Ask Dargle', () => {
   test.setTimeout(180_000)
 
+  test('ASK-00: the assistant offers the local model and, where a key is set, DeepSeek', async ({ request }) => {
+    const token = await bootstrapToken()
+    test.skip(!token, 'needs the signed-in account')
+    const res = await request.get('/capi/assist/models', { headers: { Authorization: `Bearer ${token}` } })
+    expect(res.status()).toBe(200)
+    const { models, selected } = await res.json()
+    const ids = models.map((m) => m.id)
+    expect(ids, 'the local model is always on offer').toContain('qwen3-1.7b')
+    // Anything else hosted is off the list, whatever the environment's keys.
+    expect(models.filter((m) => m.hosted).map((m) => m.id).filter((id) => id !== 'deepseek-v4.1-flash')).toEqual([])
+    // What the account runs is something the picker can show, or the scripted model.
+    expect([...ids, 'mock-e2e']).toContain(selected)
+  })
+
   test('ASK-01: names stay lookups, questions are answered, greetings are neither', async ({ request }) => {
     const route = async (query) => {
       const res = await request.post('/capi/ask/route', { data: { query } })
