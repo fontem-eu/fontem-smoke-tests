@@ -19,33 +19,31 @@ import { test, expect } from '@playwright/test'
 // Three locales, each with one label the user actually sees on the
 // landing page. Pinned against src/locales/<code>.json in fontem-web.
 //
-// `titleContains` is the localised motto: the home <title> is
-// "Dargle — <motto>", so the old expectation (the feed heading) does
-// not appear in the title at all. The motto is translated per locale,
-// so this still fails on a missing translation rather than silently
-// passing on an English fallback — which is the whole point of
-// asserting it per locale.
+// The home <title> is the brand line, which stays in English in every
+// language, so it can no longer show a missing translation. The description
+// useDocumentMeta writes beside it can: `descriptionContains` fails on an
+// English fallback, which is the whole point of asserting per locale.
 const LOCALES = [
   {
     code: 'de',
-    titleContains: 'Entdecken. Argumentieren. Lernen. Genießen.',
-    feedSubContains: 'Datengeschichten und Briefing-Funde',
+    descriptionContains: 'verknüpft mit den Primärquellen',
+    feedSubContains: 'neueste zuerst',
     pluralZero: 'keine Aufträge',
     pluralOne: '1 Auftrag',
     pluralMany: '5 Aufträge',
   },
   {
     code: 'fr',
-    titleContains: 'Découvrez. Argumentez. Apprenez. Profitez.',
-    feedSubContains: 'Histoires de données et conclusions',
+    descriptionContains: 'reliés à leurs sources primaires',
+    feedSubContains: 'les plus récents d\'abord',
     pluralZero: 'aucun marché',
     pluralOne: '1 marché',
     pluralMany: '5 marchés',
   },
   {
     code: 'pt',
-    titleContains: 'Descubra. Argumente. Aprenda. Desfrute.',
-    feedSubContains: 'Histórias com dados e achados',
+    descriptionContains: 'ligados às suas fontes primárias',
+    feedSubContains: 'primeiro os mais recentes',
     pluralZero: 'sem contratos',
     pluralOne: '1 contrato',
     pluralMany: '5 contratos',
@@ -82,7 +80,7 @@ test('English landing renders without hydration crash', async ({ page }) => {
 })
 
 for (const loc of LOCALES) {
-  test(`switching to ${loc.code} updates labels, plural forms and document.title`, async ({ page }) => {
+  test(`switching to ${loc.code} updates labels, plural forms and page metadata`, async ({ page }) => {
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(e.message))
 
@@ -110,20 +108,24 @@ for (const loc of LOCALES) {
     await expect(page.getByTestId('i18n-plural-one')).toContainText(loc.pluralOne)
     await expect(page.getByTestId('i18n-plural-many')).toContainText(loc.pluralMany)
 
-    // useDocumentMeta writes the title from meta.title.home; pinned
-    // per locale so a missing translation surfaces as a failure, not
-    // a silent fall-back to English.
+    // useDocumentMeta writes both from meta.*.home. The title is the same
+    // everywhere on purpose; the description is pinned per locale so a
+    // missing translation surfaces as a failure, not a silent fall-back to
+    // English.
     await expect.poll(
       () => page.title(),
       { timeout: 5000 },
-    ).toContain(loc.titleContains)
+    ).toBe('Dargle — Europe, on the record.')
+    await expect.poll(
+      () => page.locator('meta[name="description"]').getAttribute('content'),
+      { timeout: 5000 },
+    ).toContain(loc.descriptionContains)
 
     // A second i18n-driven label that lives in body content — proves
     // template strings (not just <head>) re-render.
-    // `/` is the MIXED landing feed, so its subtitle names both halves —
-    // articles and briefing findings. The stories-only view (?show=stories)
-    // keeps the older "public data stories" wording; these expectations
-    // follow the unfiltered feed because that is where this test navigates.
+    // `/` is the MIXED landing feed, whose subtitle says what the site is.
+    // The stories-only view (?show=stories) has its own wording; these
+    // expectations follow the unfiltered feed, where this test navigates.
     const feedSub = page.locator('.feed-sub').first()
     await expect(feedSub).toContainText(loc.feedSubContains)
 
