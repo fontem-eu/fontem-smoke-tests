@@ -59,11 +59,16 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+// No `networkidle` in this file: a signed-in page holds the live-updates stream
+// (/capi/live) open for as long as it is shown, so the network is never idle.
+// These tests passed while the shared test session was being lost on its first
+// refresh, which left them signed out; with the session kept they timed out on
+// every page. Each assertion below waits for what it checks.
 test('English landing renders without hydration crash', async ({ page }) => {
   const pageErrors = []
   page.on('pageerror', (e) => pageErrors.push(e.message))
 
-  await page.goto('/', { waitUntil: 'networkidle' })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
 
   // Hydration wipes #app to empty on the regression that motivated this
   // test — the bundle must keep the SSR HTML reactive.
@@ -86,7 +91,7 @@ for (const loc of LOCALES) {
 
     // Language now lives on the /account settings screen (the top-right
     // menu was slimmed to profile/auth actions only).
-    await page.goto('/account', { waitUntil: 'networkidle' })
+    await page.goto('/account', { waitUntil: 'domcontentloaded' })
     await page.getByTestId('account-lang-picker').selectOption(loc.code)
 
     // The lang attribute on <html> is the synchronous side effect of
@@ -98,7 +103,7 @@ for (const loc of LOCALES) {
     ).toBe(loc.code)
 
     // Back to the home page for the plural probes + document.title.
-    await page.goto('/', { waitUntil: 'networkidle' })
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     // Plural badges re-render once setLocaleMessage resolves and the
     // watcher ticks; this is the assertion that pins the CSP / new
@@ -133,7 +138,7 @@ for (const loc of LOCALES) {
 
     // Persistence across reload — gmr-lang in localStorage should keep
     // the locale, and the same labels should render on the fresh page.
-    await page.reload({ waitUntil: 'networkidle' })
+    await page.reload({ waitUntil: 'domcontentloaded' })
     await expect.poll(
       () => page.evaluate(() => document.documentElement.lang),
       { timeout: 5000 },
