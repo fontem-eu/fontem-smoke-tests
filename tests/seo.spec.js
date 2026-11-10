@@ -112,7 +112,7 @@ test.describe('crawler-visible HTML', () => {
   })
 
   test('prerendered pages each have a distinct title', async ({ request }) => {
-    const paths = ['/', '/about', '/privacy', '/data-quality', '/sparql', '/development']
+    const paths = ['/', '/about', '/privacy', '/data-quality', '/sparql', '/communications']
     const titles = []
     for (const p of paths) titles.push(titleOf(await (await request.get(p)).text()))
     expect(titles.every(Boolean)).toBe(true)
@@ -121,7 +121,7 @@ test.describe('crawler-visible HTML', () => {
   })
 
   test('meta stays inside what a search result renders', async ({ request }) => {
-    for (const p of ['/', '/about', '/privacy', '/data-quality', '/sparql', '/development']) {
+    for (const p of ['/', '/about', '/privacy', '/data-quality', '/sparql', '/communications']) {
       const html = await (await request.get(p)).text()
       expect(titleOf(html).length, `${p} title`).toBeLessThanOrEqual(60)
       expect(metaOf(html, 'description').length, `${p} description`).toBeLessThanOrEqual(160)
