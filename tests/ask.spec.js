@@ -19,8 +19,9 @@
  *            in the rail, and its page asks for and shows a new version.
  *   ASK-07 — an administrator can read, revise and delete a visitor's answer and
  *            find it in the list of what visitors asked. A signed-in user's private
- *            answer is a 404 to them, whatever they try; once its owner publishes
- *            it they can moderate it, and a question the check holds waits for them.
+ *            answer they can read but not act on (403), and it is listed nowhere;
+ *            once its owner publishes it they can moderate it, and a question the
+ *            check holds waits for them.
  *   ASK-08 — the same, in the browser: the tab of what visitors asked, and the
  *            moderation controls on an answer's page.
  *   ASK-09 — /ask, where the browser extension and the phone's share sheet send
@@ -34,7 +35,7 @@
  *   ASK-13 — the calculator's sandbox end to end: Python reads a look-up's file,
  *            and the run finds no network and no /proc.
  *   ASK-12 — signing in claims what the browser asked: it becomes the account's,
- *            and the administrators can no longer read it.
+ *            and the administrators may still read it but no longer act on it.
  *
  * The administrator is the briefings fixture's identity, which the gate's
  * seed-briefings step makes an admin and whose token it hands over
@@ -355,7 +356,7 @@ test.describe('Ask Dargle', () => {
     })
   })
 
-  test("ASK-07: an administrator sees visitors' answers, and a user's only once published", async ({ request }) => {
+  test("ASK-07: an administrator acts on visitors' answers, and on a user's only once published", async ({ request }) => {
     const token = adminToken()
     test.skip(!token, 'no administrator token in this run')
     const admin = { Authorization: `Bearer ${token}` }
@@ -386,7 +387,7 @@ test.describe('Ask Dargle', () => {
       expect((await request.delete(`/capi/answers/${open.id}`, { headers: admin })).status()).toBe(204)
       expect((await request.get(`/capi/answers/${open.id}`, { headers: admin })).status()).toBe(404)
 
-      // A signed-in user's private answer: as if it did not exist.
+      // A signed-in user's private answer: the administrators read it, and only read it.
       await asScripted(request, async (headers, mine) => {
         const res = await request.post('/capi/ask/stream', {
           headers, data: { query: `E2E-SCENARIO: ask-research private ${RUN}?`, route: 'research' }, timeout: 120_000 })
@@ -394,11 +395,14 @@ test.describe('Ask Dargle', () => {
         expect(id).toBeTruthy()
         mine.push(id)
         const url = `/capi/answers/${id}`
-        expect((await request.get(url, { headers: admin })).status(), 'an administrator cannot read it').toBe(404)
-        expect((await request.delete(url, { headers: admin })).status(), 'nor delete it').toBe(404)
-        expect((await request.post(`${url}/remove`, { headers: admin, data: { reason: 'x' } })).status(), 'nor remove it').toBe(404)
-        expect((await request.post(`${url}/publish`, { headers: admin })).status(), 'nor publish it').toBe(404)
-        expect((await request.post(`${url}/revise`, { headers: admin, data: { feedback: 'Recount it.' } })).status(), 'nor revise it').toBe(404)
+        const read = await request.get(url, { headers: admin })
+        expect(read.status(), 'an administrator reads it').toBe(200)
+        expect((await read.json()).can, 'and may do nothing with it').toEqual({
+          revise: false, publish: false, unpublish: false, remove: false, restore: false, delete: false })
+        expect((await request.delete(url, { headers: admin })).status(), 'nor delete it').toBe(403)
+        expect((await request.post(`${url}/remove`, { headers: admin, data: { reason: 'x' } })).status(), 'nor remove it').toBe(403)
+        expect((await request.post(`${url}/publish`, { headers: admin })).status(), 'nor publish it').toBe(403)
+        expect((await request.post(`${url}/revise`, { headers: admin, data: { feedback: 'Recount it.' } })).status(), 'nor revise it').toBe(403)
         for (const list of ['anonymous', 'held', 'public', 'mine']) {
           const items = (await (await request.get(`/capi/answers/${list}?limit=100`, { headers: admin })).json()).items
           expect(items.map((a) => a.id), `nor find it in ${list}`).not.toContain(id)
@@ -414,9 +418,10 @@ test.describe('Ask Dargle', () => {
         expect((await restored.json()).visibility).toBe('public')
         expect((await request.get(url)).status()).toBe(200)
 
-        // Its owner takes it back: closed to the administrators again.
+        // Its owner takes it back: readable to the administrators, theirs to act on no more.
         expect((await (await request.post(`${url}/unpublish`, { headers })).json()).visibility).toBe('private')
-        expect((await request.get(url, { headers: admin })).status()).toBe(404)
+        const back = await (await request.get(url, { headers: admin })).json()
+        expect(back.can).toMatchObject({ remove: false, restore: false, delete: false })
 
         // A question the check holds waits for them, listed nowhere public.
         const res2 = await request.post('/capi/ask/stream', {
@@ -614,8 +619,9 @@ test.describe('Ask Dargle', () => {
       expect((await request.get(url, { headers: key })).status(), 'the key no longer opens it').toBe(404)
       const token = adminToken()
       if (token) {
-        expect((await request.get(url, { headers: { Authorization: `Bearer ${token}` } })).status(),
-          "and it is a user's private answer: closed to the administrators").toBe(404)
+        const read = await request.get(url, { headers: { Authorization: `Bearer ${token}` } })
+        expect(read.status(), "a user's private answer: the administrators read it").toBe(200)
+        expect((await read.json()).can.delete, 'but it is no longer theirs to delete').toBe(false)
       }
     } finally {
       await request.delete(url, { headers }).catch(() => {})
