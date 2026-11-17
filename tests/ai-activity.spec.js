@@ -37,15 +37,16 @@ function signedOut(browser) {
   return browser.newContext({ ignoreHTTPSErrors: true, ...proxy, storageState: { cookies: [], origins: [] } })
 }
 
-/** Ask one question as the shared account on the scripted model, then put
- * everything back: its model choice, and the answer itself. */
+/** Ask one question as the shared account on the scripted model, then remove
+ * the answer. The account stays on the scripted model: the gate runs on nothing
+ * else, and the local model it used to go back to no longer exists. */
 async function askedOnce(request, body) {
   const token = await bootstrapToken()
   test.skip(!token, 'needs the signed-in account')
   const headers = { Authorization: `Bearer ${token}` }
-  const pick = (id) => request.put('/capi/assist/models', { headers, data: { model_id: id } })
-  const chose = await pick('mock-e2e')
+  const chose = await request.put('/capi/assist/models', { headers, data: { model_id: 'mock-e2e' } })
   test.skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
+  expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
   let answerId = null
   try {
     const res = await request.post('/capi/ask/stream', {
@@ -56,7 +57,6 @@ async function askedOnce(request, body) {
     await body(answerId)
   } finally {
     if (answerId) await request.delete(`/capi/answers/${answerId}`, { headers }).catch(() => {})
-    await pick('qwen3-1.7b')
   }
 }
 

@@ -21,8 +21,9 @@
  * reads no selection. Firefox covers both for real.
  *
  * Answers run on the scripted model, picked with E2E-SCENARIO in the text.
- * Where it isn't enabled (dast, whose models are real) the -02 tests skip, and
- * nothing here runs a model: -01 uses "Ask about this", which waits for the reader.
+ * Where it isn't enabled the -02 tests skip rather than ask a real model,
+ * which is hosted and paid per turn; -01 runs no model at all ("Ask about
+ * this" waits for the reader).
  */
 import { test, expect, chromium } from '@playwright/test'
 import fs from 'node:fs'
@@ -74,11 +75,10 @@ function prepared() {
   return dir
 }
 
-/** The shared account on the scripted model for the length of `body`. */
+/** The shared account on the scripted model (and left there), for `body`. */
 async function scripted(request, skip, body) {
   const headers = { Authorization: `Bearer ${await bootstrapToken()}` }
-  const pick = (id) => request.put('/capi/assist/models', { headers, data: { model_id: id } })
-  const chose = await pick('mock-e2e')
+  const chose = await request.put('/capi/assist/models', { headers, data: { model_id: 'mock-e2e' } })
   skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
   expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
   const made = []
@@ -88,7 +88,6 @@ async function scripted(request, skip, body) {
     for (const id of made) {
       await request.delete(`/capi/answers/${id}`, { headers }).catch(() => {})
     }
-    await pick('qwen3-1.7b')
   }
 }
 
@@ -169,7 +168,7 @@ test.describe('The browser extension', () => {
           const panel = page.getByTestId('ask-answer')
           await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
           expect(await panel.getAttribute('data-state')).toBe('done')
-          await expect(page.getByTestId('ask-verdict-cant_check')).toBeVisible()
+          await expect(page.getByTestId('ask-verdicts')).toContainText('Mock claim')
           await expect(page.getByTestId('answer-note')).toContainText('Only you')
           made.push(answerId(await page.getByTestId('ask-open-answer').getAttribute('href')))
 
@@ -316,7 +315,7 @@ test.describe('The browser extension', () => {
             return s === 'done' || s === 'error' ? s : null
           }, 120_000)
           expect(finished).toBe('done')
-          expect(await gecko.find('[data-testid="ask-verdict-cant_check"]')).toBeTruthy()
+          expect(await textOf(gecko, 'ask-verdicts')).toContain('Mock claim')
           expect(await textOf(gecko, 'answer-note')).toContain('Only you')
           const href = await gecko.exec(
             `return document.querySelector('[data-testid="ask-open-answer"]')?.getAttribute('href')`)

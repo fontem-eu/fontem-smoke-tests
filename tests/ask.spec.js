@@ -13,7 +13,7 @@
  *   ASK-03 — a signed-in answer is private, with its chart; a new version
  *            from feedback keeps the chart and the first version stays
  *            readable; publishing makes it public, unpublishing private.
- *   ASK-04 — a fact check records its verdict.
+ *   ASK-04 — a fact check records what it checked: the claim and its summary.
  *   ASK-05 — a visitor's question the check blocks gets no answer.
  *   ASK-06 — signed in, in the browser: the question appears under Answers
  *            in the rail, and its page asks for and shows a new version.
@@ -47,9 +47,10 @@
  * (community-api src/assistant/mock_llm.py: ask-research, ask-anonymous,
  * ask-check, ask-revise; the last marker in a message wins, so feedback can
  * name its own script). The question check is the scripted moderator:
- * "E2E-MODERATE:block" in a question blocks it. The shared account is put
- * back on its default model, and every signed-in answer is deleted, whatever
- * the assertions did.
+ * "E2E-MODERATE:block" in a question blocks it. The shared account is left on
+ * the scripted model -- no gate turn may run on a real one, which is hosted
+ * and paid per turn -- and every signed-in answer is deleted, whatever the
+ * assertions did.
  */
 import { test, expect, bootstrapToken, adminToken } from './baseTest.js'
 
@@ -72,8 +73,7 @@ const byName = (seen) => Object.fromEntries(seen.map((e) => [e.name, e.data]))
 async function asScripted(request, body) {
   const token = await bootstrapToken()
   const headers = { Authorization: `Bearer ${token}` }
-  const pick = (id) => request.put('/capi/assist/models', { headers, data: { model_id: id } })
-  const chose = await pick('mock-e2e')
+  const chose = await request.put('/capi/assist/models', { headers, data: { model_id: 'mock-e2e' } })
   test.skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
   expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
   const made = []
@@ -83,7 +83,6 @@ async function asScripted(request, body) {
     for (const id of made) {
       await request.delete(`/capi/answers/${id}`, { headers }).catch(() => {})
     }
-    await pick('qwen3-1.7b')
   }
 }
 
@@ -115,14 +114,16 @@ function signedOut(browser) {
 test.describe('Ask Dargle', () => {
   test.setTimeout(180_000)
 
-  test('ASK-00: the assistant offers the local model and, where a key is set, DeepSeek', async ({ request }) => {
+  test('ASK-00: no hosted model is offered but DeepSeek', async ({ request }) => {
+    // Invariants, not a list: what is on offer depends on the environment's
+    // keys and on which local models it still runs, and the list may shrink
+    // to DeepSeek alone, or to nothing hosted where there is no key.
     const token = await bootstrapToken()
     test.skip(!token, 'needs the signed-in account')
     const res = await request.get('/capi/assist/models', { headers: { Authorization: `Bearer ${token}` } })
     expect(res.status()).toBe(200)
     const { models, selected } = await res.json()
     const ids = models.map((m) => m.id)
-    expect(ids, 'the local model is always on offer').toContain('qwen3-1.7b')
     // Anything else hosted is off the list, whatever the environment's keys.
     expect(models.filter((m) => m.hosted).map((m) => m.id).filter((id) => id !== 'deepseek-v4.1-flash')).toEqual([])
     // What the account runs is something the picker can show, or the scripted model.
@@ -281,7 +282,7 @@ test.describe('Ask Dargle', () => {
     })
   })
 
-  test('ASK-04: a fact check records its verdict', async ({ request }) => {
+  test('ASK-04: a fact check records the claim it checked, with a summary', async ({ request }) => {
     await asScripted(request, async (headers, made) => {
       const res = await request.post('/capi/ask/stream', {
         headers,
@@ -293,10 +294,15 @@ test.describe('Ask Dargle', () => {
       const by = byName(seen)
       if (by.ask_answer?.answer_id) made.push(by.ask_answer.answer_id)
       expect(by.ask_route?.route).toBe('fact_check')
-      expect((by.ask_verdicts?.claims || []).map((c) => c.verdict)).toEqual(['cant_check'])
+      // The claim and its summary, not a verdict label: claims are to stop
+      // carrying one, and these two are what stays.
+      const claims = by.ask_verdicts?.claims || []
+      expect(claims.map((c) => c.claim)).toEqual(['Mock claim'])
+      expect(claims[0].summary).toContain('Mock')
       expect(seen.at(-1)?.name).toBe('done')
       const kept = await (await request.get(`/capi/answers/${by.ask_answer.answer_id}`, { headers })).json()
-      expect(kept.current.verdicts.map((c) => c.verdict)).toEqual(['cant_check'])
+      expect(kept.current.verdicts.map((c) => c.claim)).toEqual(['Mock claim'])
+      expect(kept.current.verdicts[0].summary).toContain('Mock')
     })
   })
 
@@ -360,9 +366,11 @@ test.describe('Ask Dargle', () => {
     const token = adminToken()
     test.skip(!token, 'no administrator token in this run')
     const admin = { Authorization: `Bearer ${token}` }
-    // The admin's own model choice, for its revision: the scripted one.
+    // The admin's own model choice, for its revision: the scripted one, and
+    // left there, like the shared account's.
     const chose = await request.put('/capi/assist/models', { headers: admin, data: { model_id: 'mock-e2e' } })
     test.skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
+    expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
     const made = []
     try {
       // A visitor's answer: private, and theirs, but the administrators can see it.
@@ -440,7 +448,6 @@ test.describe('Ask Dargle', () => {
       })
     } finally {
       await sweepVisitorAnswers(request, made)
-      await request.put('/capi/assist/models', { headers: admin, data: { model_id: 'qwen3-1.7b' } }).catch(() => {})
     }
   })
 
@@ -549,7 +556,7 @@ test.describe('Ask Dargle', () => {
       await expect.poll(() => panel.getAttribute('data-state'), { timeout: 120_000 }).toMatch(/done|error/)
       expect(await panel.getAttribute('data-state')).toBe('done')
       expect(new URL(page.url()).hash).toBe('')
-      await expect(page.getByTestId('ask-verdict-cant_check')).toBeVisible()
+      await expect(page.getByTestId('ask-verdicts')).toContainText('Mock claim')
       await expect(page.getByTestId('answer-note')).toContainText('Only you')
       mine.push((await page.getByTestId('ask-open-answer').getAttribute('href')).split('/').pop())
       expect((await request.get(`/capi/answers/${mine[0]}`, { headers })).status()).toBe(200)
@@ -644,7 +651,7 @@ test.describe('Ask Dargle', () => {
   })
 
   // The refusal is the server's, mocked here: testing and staging answer with the
-  // free local model, so no account there ever reaches the real cap.
+  // scripted model, which costs nothing, so no account there reaches the real cap.
   test("ASK-14: at today's spending cap the page says when, and doesn't offer signing in", async ({ page }) => {
     const resetAt = Math.floor(Date.now() / 1000) + 3600
     await page.route('**/capi/ask/stream*', (route) => route.fulfill({

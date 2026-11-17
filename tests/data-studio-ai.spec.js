@@ -84,20 +84,17 @@ async function sendAssistMessage(page, message, waitMs = 200_000) {
  *
  * The model is picked BEFORE anything is created so a 422 (mock not enabled
  * here) skips with nothing to clean up. Everything after that runs inside a
- * try/finally: the account goes back to the environment default and the
- * project is deleted whatever the assertions did — the suite shares one
- * account, and a leaked pick would silently move every later assistant test
- * onto the mock.
+ * try/finally that deletes the project whatever the assertions did. The
+ * account stays on the scripted model afterwards: every assistant turn the
+ * suite sends is scripted, and a real model is hosted and paid per turn.
  */
 async function withStudio(page, { tag, query, scripted = true }, body) {
   await page.goto('/studio')
   await expect(page.locator('[data-testid="studio-home"]')).toBeVisible({ timeout: 15_000 })
   const token = await freshAccessToken(page)
   const headers = { Authorization: `Bearer ${token}` }
-  const pick = (id) => page.request.put('/capi/assist/models', { headers, data: { model_id: id } })
-
   if (scripted) {
-    const chose = await pick('mock-e2e')
+    const chose = await page.request.put('/capi/assist/models', { headers, data: { model_id: 'mock-e2e' } })
     test.skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
     expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
   }
@@ -114,7 +111,6 @@ async function withStudio(page, { tag, query, scripted = true }, body) {
     const qid = (await q.json()).id
     await body({ headers, pid, qid })
   } finally {
-    if (scripted) await pick('qwen3-1.7b')
     if (pid) await page.request.delete(`/capi/studio/projects/${pid}`, { headers }).catch(() => {})
   }
 }

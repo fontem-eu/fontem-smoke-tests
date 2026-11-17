@@ -11,9 +11,8 @@
  *
  * Run: BASE_URL=https://fontem.testing.void42.internal npx playwright test
  */
-import { test, expect, bootstrapToken } from './baseTest.js'
+import { test, expect } from './baseTest.js'
 import fs from 'node:fs/promises'
-import https from 'node:https'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -82,29 +81,33 @@ async function freshAccessToken(page) {
 }
 
 /**
- * Take the shared account off the scripted model if a killed run left it
- * there.
+ * Put the shared account on the scripted model, and leave it there.
  *
- * ASSIST-23, 24, 28, 26 and 27 pick `mock-e2e` and restore `qwen3-1.7b` in a
- * `finally` -- which never runs when the runner itself is killed. A promote
- * run cancelled by a newer one (the workflow cancels in progress) does
- * exactly that, and the next run's ASSIST-19 then asks the mock a real
- * question and gets "MOCK-OK: no scenario requested" (promote 1580,
- * 2026-09-11, after 1576 and 1578 were cancelled). Acts only on that leaked
- * state: an account on any other model -- and every prod account, where the
- * scripted model does not exist -- is left alone.
+ * Every assistant turn in this suite is scripted: the message names a script
+ * with "E2E-SCENARIO: <name>" (fontem-community-api src/assistant/mock_llm.py).
+ * The gate tests the platform -- tool dispatch, proposals, navigation
+ * consent, what is stored -- not a model's judgement, and the only real model
+ * left is hosted and paid per turn: on every promotion it would cost money
+ * and trip the shared account's daily spending cap. Real-model behaviour is
+ * the metered eval harness's job, in fontem-community-api.
+ *
+ * Selected at the start of every test rather than restored at the end: a
+ * `finally` does not run when a cancelled promote kills the runner, and
+ * there is no other model to go back to. A 422 means the mock is not enabled
+ * here (assistMockModel unset), so there is no free model to run on and the
+ * test skips. Anything else must succeed: with a null token this PUT once
+ * 401'd silently and the turn ran on a real model (run 28614). Returns the
+ * token it used.
  */
-async function takeAccountOffTheMock(page) {
+async function onTheScriptedModel(page) {
   const token = await freshAccessToken(page)
-  const headers = { Authorization: `Bearer ${token}` }
-  const res = await page.request.get('/capi/assist/models', { headers })
-  if (!res.ok()) return
-  const { selected } = await res.json()
-  if (selected !== 'mock-e2e') return
-  const put = await page.request.put('/capi/assist/models', {
-    headers, data: { model_id: 'qwen3-1.7b' },
+  const chose = await page.request.put('/capi/assist/models', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { model_id: 'mock-e2e' },
   })
-  expect(put.ok(), `could not take the account off the scripted model: ${put.status()}`).toBeTruthy()
+  test.skip(chose.status() === 422, 'scripted model not enabled here (assistMockModel unset)')
+  expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
+  return token
 }
 
 /**
@@ -2142,88 +2145,15 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
 
 
   /**
-   * Helper: send a message in the assist panel and wait for the response.
+   * Send a message in the assist panel and wait for the response.
    * Returns the text of the NEW assistant message (not old ones from previous tests).
-   */
-  /**
-   * Is the LLM behind the assistant usable in this environment?
    *
-   * The panel streams Server-Sent Events; when the upstream key is
-   * rejected the stream still opens with HTTP 200 and then carries
-   * `event: error` with the provider's message, so a status check says
-   * nothing. Probed once from Node with the token global-setup already
-   * saved — deliberately NOT via uiLogin, because /auth/login is capped
-   * at 5/min per IP and there are nine guarded tests.
-   *
-   * As of 2026-07-29 the Mistral key returns 401 and is byte-identical
-   * across testing, staging and prod, so this is an expired credential
-   * rather than a gap in the environment. Skipping states the reason out
-   * loud and keeps the promotion gate meaningful, instead of every
-   * assistant test burning its 120s ceiling.
+   * Every message names a script ("E2E-SCENARIO: <name>") and the test has
+   * put the account on the scripted model first (onTheScriptedModel). There
+   * used to be a probe here that pinged whatever model the account was on and
+   * skipped the battery when it did not answer; on the scripted model there is
+   * nothing upstream to be down, so a turn that fails is a platform failure.
    */
-  let _llmOk = null
-  async function llmAvailable() {
-    if (_llmOk !== null) return _llmOk
-    // A token from bootstrapToken(), never auth.json's own: that one is minted
-    // at suite start and lives 15 minutes, and this probe runs about 15
-    // minutes into a 20-minute gate. It answered 401 on every promote once the
-    // suite grew past that (2618, 2627), and the 401 is rightly fatal below.
-    const token = await bootstrapToken()
-    const base = process.env.BASE_URL || 'https://fontem.testing.void42.internal'
-    const u = new URL(`${base}/capi/assist/chat/stream`)
-
-    // https.request, not fetch(). The internal domains serve a private CA
-    // cert; global-setup and the browser contexts both opt out of
-    // verification (rejectUnauthorized:false / ignoreHTTPSErrors) but bare
-    // fetch() does not, so it threw on every single run. The old catch
-    // swallowed that into "LLM unavailable" and skipped all ten ASSIST
-    // tests with a message blaming the discontinued upstream key — green,
-    // silent, and wrong for months. A probe that cannot tell "no LLM" from
-    // "I could not ask" is not a probe.
-    // One conversation per run. The key was `probe-${process.pid}`, meant
-    // per worker, but the e2e container starts with the same pid every time:
-    // probe-31 had grown to 235 rows in testing and 273 in staging, so every
-    // gate's ping first overflowed the 1.7B's window and paid for a rolling
-    // summary of months of earlier pings, inside this probe's 90s budget.
-    const body = JSON.stringify({ message: 'ping', conversation_key: `probe-${RUN_ID}-${process.pid}` })
-    const res = await new Promise((resolve, reject) => {
-      const req = https.request({
-        hostname: u.hostname,
-        port: u.port || 443,
-        path: u.pathname,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'Content-Length': Buffer.byteLength(body),
-        },
-        ...(/\.void42\.internal$/.test(u.hostname) ? { rejectUnauthorized: false } : {}),
-      }, (r) => {
-        const chunks = []
-        r.on('data', (c) => chunks.push(c))
-        r.on('end', () => resolve({ status: r.statusCode, text: Buffer.concat(chunks).toString('utf-8') }))
-      })
-      req.on('error', reject)
-      req.setTimeout(90_000, () => req.destroy(new Error('assistant probe timed out')))
-      req.write(body)
-      req.end()
-    })
-
-    // A transport or auth failure is OUR problem and must be loud. Only a
-    // clean response that reports an LLM error counts as "no LLM here".
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(`assistant probe could not authenticate (${res.status}) — fix the probe, do not skip the suite`)
-    }
-    if (res.status >= 500) {
-      throw new Error(`assistant probe got ${res.status} from ${base} — the API is broken, not the LLM`)
-    }
-    _llmOk = res.status === 200 && !/event:\s*error/.test(res.text)
-    if (!_llmOk) {
-      console.warn(`[assist] LLM unavailable: status=${res.status} body=${res.text.slice(0, 200)}`)
-    }
-    return _llmOk
-  }
-
   async function sendAssistMessage(page, message, waitMs = 200_000) {
     // Count existing assistant messages before sending
     const beforeCount = await page.locator('.assist-msg--assistant').count()
@@ -2232,18 +2162,13 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await page.click('[data-testid="assist-send"]')
 
     // Wait for a NEW assistant message to appear (count increases).
-    // 200s. ASSIST-21 forces a real search_entities chain and is the
-    // slowest turn the suite provokes; at 150s it timed out on both
-    // attempts against staging while every other assistant test passed.
-    // The ceiling has to clear the worst turn the
-    // suite provokes, not the average one: the tool loop runs up to 10
-    // rounds and the non-prod agent generates at ~14 tok/s on a node it
-    // shares with the testing workloads. At 120s, ASSIST-22 and ASSIST-MCP-1
-    // took turns failing on different runs while each passed standalone in
-    // seconds — the signature of a deadline, not a defect.
+    // 200s. The scripted model answers at once, so what a turn costs is its
+    // tools, run for real against the shared graph -- six calls for the
+    // marathon, on a graph that slows under backfill write load. The ceiling
+    // has to clear the worst turn, not the average one.
     //
     // It must also stay below the caller's test.setTimeout with room for the
-    // assertions that follow; those are 240s for the assistant tests.
+    // assertions that follow.
     await page.locator(`.assist-msg--assistant >> nth=${beforeCount}`).waitFor({ state: 'visible', timeout: waitMs })
 
     // Wait for streaming to finish — the status indicator appears during streaming
@@ -2286,11 +2211,6 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     return body.innerText()
   }
 
-  // AI assistant: re-enabled after migration from Claude CLI/OAuth proxy to
-  // Mistral (mistral-small-latest) in gmr-community-api. The SSE event shape
-  // is unchanged, so these three tests exercise the same UI surface.
-  //
-  // The ASSIST-* tests retry once on the playwright level (config.retries=1)
   // Regression for the prod report that the AssistPanel input row sits
   // behind the cookie consent banner — the banner is fixed at z-index
   // 1000 and the input row was at z-index 100. Once the user accepts
@@ -2299,19 +2219,9 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
   // in CookieConsentBanner.vue (exports `--cookie-banner-h`) + AssistPanel.vue
   // (reads it as padding-bottom).
   test('ASSIST-PRE-19: assistant input stays visible above the cookie banner', async ({ page }) => {
-    // 180s, matching the rest of the ASSIST battery, and for a reason
-    // specific to this test: it is the FIRST one to call llmAvailable(),
-    // so it is the one that pays for the probe. llmAvailable() memoises,
-    // and its request carries req.setTimeout(90_000) — a budget larger
-    // than this test's own default of 60s. A slow-but-working LLM
-    // therefore times out the test before the probe it is waiting on can
-    // even return, and the retry passes because _llmOk is cached by then.
-    // That is what made it flaky: not the layout assertion, the probe in
-    // front of it. Every other ASSIST test already sets 180s and so never
-    // sees this.
-    test.setTimeout(180_000)
+    // No model at all: this is layout. It used to wait behind the LLM probe
+    // and skip with it, so a broken upstream hid a broken input row.
     if (!storyId) test.skip()
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
     await uiLogin(page)
     // Force the "pre-consent" state — clear the storage key the
     // global setup sets so the banner renders. We're targeting the
@@ -2357,20 +2267,15 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await page.evaluate(() => localStorage.setItem('gmr-cookie-consent', 'declined'))
   })
 
-  // and have an extra in-test retry below for the LLM content match —
-  // Mistral occasionally returns a stylistic answer like "Apple's NASDAQ
-  // listing is under the AAPL ticker." vs "Apple Inc.'s ticker is AAPL"
-  // and we don't want the gate to flip on phrasing variance.
   test('ASSIST-19: Ask question via assistant panel and get response', async ({ page }) => {
-    // 180s to match the rest of the ASSIST battery — a slow Mistral turn
-    // plus setup overhead can brush past 120s (see ASSIST-21). A larger
-    // budget only ever helps a slow turn; it never delays a fast one.
+    // The round trip and nothing else: a message typed in the panel reaches
+    // the model, and the reply streams back into the panel. echo answers with
+    // the message itself, so the marker is in the reply only if the whole
+    // path carried it both ways.
     test.setTimeout(180_000)
     if (!storyId) test.skip()
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
     await uiLogin(page)
-    // The first real-model turn in the file: heal a mock choice a killed run left.
-    await takeAccountOffTheMock(page)
+    await onTheScriptedModel(page)
     await page.goto(`/stories/${storyId}/edit`)
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
 
@@ -2378,57 +2283,57 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await page.click('[data-testid="assist-toggle"]')
     await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    // Send question and wait for complete response. The only thing we
-    // assert is that the response mentions the ticker or the company —
-    // Mistral may legitimately answer in one word ("AAPL") or in a
-    // sentence, both pass. The previous length check (>20 chars)
-    // wrongly flagged the correct one-word answer as "trivial".
-    const responseText = await sendAssistMessage(page, 'What is Apple Inc\'s ticker symbol?')
-    expect(
-      responseText,
-      `Assistant response did not mention Apple or AAPL: "${responseText}"`,
-    ).toMatch(/AAPL|Apple/i)
+    const marker = `ASSIST19-${RUN_ID}`
+    const responseText = await sendAssistMessage(page, `E2E-SCENARIO: echo ${marker}`)
+    expect(responseText, `the reply did not come from the scripted model: "${responseText}"`)
+      .toContain('MOCK-OK')
+    expect(responseText, 'the reply did not carry the message back').toContain(marker)
   })
 
+  /**
+   * Make `text` the story's whole saved draft.
+   *
+   * The edit script's rewrite is a constant ("MOCK-REWRITE ..."), so once one
+   * test has applied it, the next one finding it in the editor proves
+   * nothing. A run-unique draft first makes "Apply replaced the body"
+   * observable: afterwards the marker is gone and the rewrite is there.
+   * Saved, because read_document reads the saved draft. Call it before the
+   * panel opens -- the panel sits over the Save button.
+   */
+  async function saveDraftAs(page, text) {
+    const editor = page.locator('.tiptap-editor .tiptap')
+    await editor.click()
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.type(text)
+    await expect(editor).toHaveText(text)
+    await page.click('[data-testid="save-story"]')
+    await expect(page.locator('[data-testid="toast-success"]')).toBeVisible({ timeout: 15_000 })
+  }
+
   test('ASSIST-20: Assistant proposes edit, user applies it, content lands in editor', async ({ page }) => {
+    // The apply-flow regression: the editor used to be blown away on apply,
+    // so the badge said "Applied" while the body was empty. The edit script
+    // reads the draft and proposes a whole-body rewrite (replace_body); what
+    // is asserted is that Apply puts that rewrite in the editor in place of
+    // what was there.
     test.setTimeout(300_000)
     if (!storyId) test.skip()
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
     await uiLogin(page)
+    await onTheScriptedModel(page)
     await page.goto(`/stories/${storyId}/edit`)
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    const draft = `ASSIST20-${RUN_ID}`
+    await saveDraftAs(page, draft)
 
     // Open assistant panel
     await page.click('[data-testid="assist-toggle"]')
     await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    // Distinctive marker so we can prove the inserted content actually
-    // landed in the editor (not just that the "Applied" badge flipped —
-    // that was the gap that let the apply-flow bug ship).
-    const marker = `MARKER-ASSIST20-${RUN_ID.slice(0, 8)}`
-    // Wording matters at 4B. The previous phrasing let the model satisfy
-    // itself by DESCRIBING the edit — it replied "the string has been added
-    // to the report as requested" without calling anything. Naming the tool
-    // as the only acceptable action, and forbidding the narration explicitly,
-    // removes the interpretation it kept choosing. This is a clearer
-    // instruction, not a weaker assertion: the test still requires a real
-    // tool call, a real Apply, and the marker landing in the editor.
-    //
-    // read_document first because replace_body requires it: the
-    // blind-rewrite guard in tool_runtime refuses a whole-body rewrite
-    // from a model that has not read what it is replacing. The prompt
-    // has to ask for the pair, or the gate tests the guard instead of
-    // the editor.
-    await sendAssistMessage(page,
-      `Call the read_document tool, then call the replace_body tool with ` +
-      `content set to a single short paragraph containing the exact string ` +
-      `${marker}. Do not answer in prose. Do not say the edit is done. ` +
-      'The only acceptable action is the tool calls themselves.')
+    await sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.')
 
     // The card renders the moment the proposal event arrives (mid-stream),
-    // but wait for the turn to settle anyway: the window used to be
-    // anchored to the first chunk, and at 15 tok/s the prose tail alone
-    // outlived it — that anchor was this test's entire flake.
+    // but wait for the turn to settle anyway: a card read mid-stream was
+    // once this test's entire flake.
     await expect(page.locator('[data-testid="assist-status"]')).toBeHidden({ timeout: 200_000 })
     await expect(page.locator('[data-testid="assist-proposals"]').last()).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('[data-testid="proposal-action"]').last()).toBeVisible()
@@ -2437,34 +2342,23 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await page.locator('[data-testid="proposal-apply"]').last().click()
     await expect(page.locator('[data-testid="proposal-applied"]').last()).toBeVisible({ timeout: 5_000 })
 
-    // The apply-flow regression: the editor used to get blown away on apply,
-    // so the badge would say "Applied" while the editor was empty. We now
-    // check the editor body actually contains the inserted marker.
-    await expect(page.locator('.tiptap-editor .tiptap')).toContainText(marker, { timeout: 10_000 })
+    // The badge is not the proof; the editor is. The rewrite is there, and
+    // the draft it replaced is not.
+    const editor = page.locator('.tiptap-editor .tiptap')
+    await expect(editor).toContainText('MOCK-REWRITE', { timeout: 10_000 })
+    await expect(editor).not.toContainText(draft)
   })
 
-  // ASSIST-MCP-1 was removed here on 2026-08-10, along with the
-  // status-capturing helper that existed only to serve it.
-  //
-  // It asserted that a real search_entities tool_use status reached the
-  // browser, and it measured 1-in-3 against Qwen3-1.7B: the model answers
-  // the same question with find_paths often enough that the test was a
-  // coin flip. Tightening the prompt the way that fixed ASSIST-20 moved it
-  // not at all — 1/3 before, 1/3 after — so this is a model-capability
-  // limit, not a test defect and not something clearer wording reaches.
-  //
-  // A gate that fails half the time for no product reason teaches people
-  // to rerun until green, which is worth less than the coverage it cost.
-  //
-  // What went with it: this was the only assertion that the model CALLED a
-  // tool rather than narrating that it had. ASSIST-21/22/23 still exercise
-  // tool use, but through the response text, so a tool path that breaks
-  // while the model keeps talking plausibly is now caught later than it
-  // was. Worth restoring if non-prod ever runs a model that holds it.
+  // ASSIST-MCP-1 was removed here on 2026-08-10. It asserted that a real
+  // search_entities call reached the browser, and against Qwen3-1.7B that
+  // was a coin flip: the model answered with find_paths one time in three,
+  // whatever the prompt said. It was the only assertion that the model
+  // CALLED a tool rather than narrating that it had. ASSIST-21 makes it
+  // again, on the scripted model, which calls the tool every time.
 
   test('ASSIST-BYPASS: accept-all toggle auto-applies proposed edits', async ({ page }) => {
     // Regression for the prod ask: the assistant had no equivalent of
-    // Claude Code's "bypass permissions" mode — every propose_edit
+    // Claude Code's "bypass permissions" mode — every proposed edit
     // came back with an Apply/Dismiss prompt and broke flow on multi-
     // step edit sessions. Fix lives in AssistPanel.vue (bypass toggle
     // persisted in localStorage, auto-fires applyProposal on each
@@ -2473,10 +2367,12 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // the Apply/Dismiss buttons).
     test.setTimeout(300_000)
     if (!storyId) test.skip()
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
     await uiLogin(page)
+    await onTheScriptedModel(page)
     await page.goto(`/stories/${storyId}/edit`)
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    const draft = `BYPASS-${RUN_ID}`
+    await saveDraftAs(page, draft)
 
     await page.click('[data-testid="assist-toggle"]')
     await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
@@ -2497,28 +2393,10 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     )
     expect(persisted).toBe('1')
 
-    // Ask for a concrete title change. The assistant should respond
-    // with a propose_edit tool call; with bypass on, the panel applies
-    // it automatically — no Apply button is rendered, and the
-    // "Applied automatically" badge shows instead.
-    //
-    // Name the actual tool — the assistant refuses anything that asks
-    // for a tool it doesn't expose, and pushes back instead of
-    // hallucinating the call, which is the correct behaviour we just
-    // can't smoke-test for here.
-    //
-    // That tool is `set_title`. This comment used to say the opposite,
-    // word for word: that set_title was "a stale name that survived a
-    // mcp-server rename" and propose_edit was the real one. The surface
-    // swung back — propose_edit was retired in favour of one verb per
-    // job — and the prompt sat naming a withdrawn tool for as long as
-    // the lint that should have caught it was mirroring a deleted file.
-    // Check tests/prompt-lint.test.js against the server before
-    // trusting either name, including this one.
-    const bypassTitle = `Bypass smoke ${RUN_ID.slice(0, 8)}`
-    await sendAssistMessage(page,
-      `Use the set_title tool to set the report ` +
-      `title to "${bypassTitle}". Reply with just "ok" after calling the tool.`)
+    // The edit script reads the draft and proposes a whole-body rewrite.
+    // With bypass on, the panel applies it itself: no Apply button is
+    // rendered, and the "Applied automatically" badge shows instead.
+    await sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.')
 
     // The Applied-automatically badge proves the bypass path ran.
     await expect(
@@ -2528,6 +2406,10 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // i.e. the user was never prompted.
     const proposalApplyButtons = page.locator('[data-testid="proposal-apply"]')
     expect(await proposalApplyButtons.count()).toBe(0)
+    // Applied, not just badged.
+    const editor = page.locator('.tiptap-editor .tiptap')
+    await expect(editor).toContainText('MOCK-REWRITE', { timeout: 10_000 })
+    await expect(editor).not.toContainText(draft)
 
     // Tidy up: turn the toggle back off so the rest of the suite
     // and any subsequent runs against this report start in the
@@ -2539,29 +2421,18 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     )
     expect(cleared).toBeNull()
   })
-    // ASSIST-21 is the outlier and owns its deadline rather than
-    // dragging every assistant test up with it. Measured against
-    // staging: 177s and 246s for this exact turn. It is not slow
-    // because anything is broken — search_entities tells the model to
-    // iterate every hit, so it calls investigate_entity five or six
-    // times, at ~35s each on the 1.7B. That is the product being slow,
-    // which is worth fixing on its own terms; a gate that fails while
-    // the feature works is not the way to surface it.
 
   test('ASSIST-21: Assistant uses MCP tools via UI', async ({ page }) => {
-    // 180s, not 120s: this runs after ASSIST-19/20/MCP-1 on the SAME
-    // story, so the assistant conversation has already accumulated
-    // several turns. Mistral's first token on a tool-using turn over a
-    // long context is measured at 60-100s (see sendAssistMessage), and
-    // the test budget must also cover login + nav + panel open + the
-    // streaming-done wait. At 120s the test timer fired mid-response
-    // even though the inner waitFor still had time. The sibling tests
-    // ASSIST-22/23/24 — which run later with EVEN longer context —
-    // already use 180s and pass reliably; 120s here was the outlier.
-    test.setTimeout(540_000)
+    // What the user sees of a tool-using turn, live: a bubble per call, in
+    // the panel, as the stream delivers it. ASSIST-23 reads the same chain
+    // back from the stored record and ASSIST-HISTORY after a reload; this is
+    // where the live tool_use events are asserted to reach the browser. The
+    // toolchain script searches for Siemens AG, investigates the first hit by
+    // the id the search returned, reads a doc, asks to navigate and answers.
+    test.setTimeout(300_000)
     if (!storyId) test.skip()
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
     await uiLogin(page)
+    await onTheScriptedModel(page)
     await page.goto(`/stories/${storyId}/edit`)
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
 
@@ -2569,97 +2440,46 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await page.click('[data-testid="assist-toggle"]')
     await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    // Send question and wait for complete response. Loose content
-    // match (any of siemens / contract / procurement / lobbying / EU)
-    // — the test of "MCP tool got called and returned graph context"
-    // doesn't depend on the model picking one specific keyword.
     const responseText = await sendAssistMessage(page,
-      'Search for "Siemens" in the GMR graph and tell me about their EU contracts.',
-      420_000)
-    expect(
-      responseText.toLowerCase(),
-      `MCP-tool response did not mention any expected keyword: "${responseText.slice(0, 200)}…"`,
-    ).toMatch(/siemens|contract|procurement|lobbying|eu /)
-    expect(responseText.length).toBeGreaterThan(50)
+      'E2E-SCENARIO: toolchain — search for Siemens AG and tell me about their EU contracts.')
+    // MOCK-FAIL is what the script answers when a tool gave it nothing
+    // usable, with the raw payload attached.
+    expect(responseText, `the tool chain broke: "${responseText.slice(0, 300)}…"`)
+      .not.toContain('MOCK-FAIL')
+    expect(responseText).toContain('Siemens AG')
+    for (const tool of ['mcp__gmr__search_entities', 'mcp__gmr__investigate_entity']) {
+      await expect(page.locator(`[data-testid="tool-call-${tool}"]`).last(),
+        `no ${tool} bubble in the panel`).toBeVisible()
+    }
+
+    // navigate asks; stay, because moving the user is ASSIST-NAV's subject.
+    await expect(page.locator('[data-testid="assist-nav"]').last()).toBeVisible({ timeout: 15_000 })
+    await page.locator('[data-testid="assist-nav-stay"]').last().click()
+    await expect(page).toHaveURL(/\/stories\/[^/]+\/edit/)
   })
 
-  // ── Usefulness gates (post-revamp) ────────────────────────────────
+  // ASSIST-22 removed 2026-11-17, with the move onto the scripted model.
   //
-  // The three tests below were added with the assistant revamp (feat:
-  // investigate_entity composite tool + system-prompt date injection +
-  // /data-quality/source-freshness summary). They guard the user-visible
-  // bugs the revamp fixed:
-  //   * ASSIST-22 — picking the wrong tool (get_company on an authority)
-  //                 silently returned no useful data; investigate_entity
-  //                 dispatches by label so this no longer happens.
-  //   * ASSIST-23 — grounded numeric claims: report quoted "thousands of
-  //                 contracts" with no actual number; the new tool surface
-  //                 forces a concrete count to land in the response.
-  //   * ASSIST-24 — coverage awareness: user couldn't tell whether a
-  //                 dataset was current; freshness summary is injected
-  //                 into the system prompt so the assistant can cite
-  //                 explicit date ranges.
-  //
-  // Like the rest of the ASSIST-* battery, these tolerate phrasing
-  // variance — the LLM is allowed to write English however it wants as
-  // long as the *content* of the answer demonstrates the underlying
-  // capability.
-
-  test('ASSIST-22: Authority investigation dispatches correctly (no wrong-tool dead-end)', async ({ page }) => {
-    test.setTimeout(300_000)
-    if (!storyId) test.skip()
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
-    await uiLogin(page)
-    await page.goto(`/stories/${storyId}/edit`)
-    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
-
-    await page.click('[data-testid="assist-toggle"]')
-    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
-
-    // Metro Mondego is a Portuguese contracting authority. Pre-revamp,
-    // the model would call get_company on it (which 404s) and surface
-    // "I couldn't find anything". The investigate_entity tool now tries
-    // Company → Authority → Lobbyist in turn, so the report has to
-    // mention at least the entity name.
-    const responseText = await sendAssistMessage(
-      page,
-      'Investigate "Metro Mondego" in the GMR graph. What kind of ' +
-      'entity is it (company, authority, etc.) and what data do we have ' +
-      'about it?',
-    )
-    expect(
-      responseText,
-      `Authority investigation did not surface useful info about Metro Mondego: "${responseText.slice(0, 300)}…"`,
-    ).toMatch(/Metro|Mondego/i)
-    // Has to be more than the "not found" stub the broken path used to
-    // emit. 80 chars filters out generic refusals, doesn't pin phrasing.
-    expect(responseText.length).toBeGreaterThan(80)
-  })
+  // It asked a real model to investigate "Metro Mondego", a Portuguese
+  // contracting authority, and passed when the answer named it: the guard
+  // for investigate_entity sending an authority to /authorities instead of
+  // dead-ending on the 200 skeleton /companies answers for any id. No script
+  // investigates an authority -- toolchain always searches Siemens AG -- and
+  // choosing investigate_entity for an authority is model judgement, the
+  // metered eval harness's to measure. The dispatch itself is pinned in
+  // fontem-community-api tests/unit/test_phantom_entities.py, against the
+  // /authorities body testing serves for Metro Mondego. What went is the
+  // end-to-end check on live data; a script that investigates an authority
+  // would bring it back.
 
   test('ASSIST-NAV: navigation asks first, and accept-all does not answer for you', async ({ page }) => {
-    // Two attempts at the 200s default plus the click.
-    test.setTimeout(480_000)
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
+    test.setTimeout(300_000)
+    if (!storyId) test.skip()
     await uiLogin(page)
+    await onTheScriptedModel(page)
 
     // Start somewhere that is not the destination.
-    // This test gets its own story, and therefore its own conversation.
-    //
-    // The panel keys turns outside an article to one shared "global"
-    // thread, which by this point in the suite is dozens of messages deep —
-    // all re-sent as context to a 1.7B, which is how a single short tool
-    // call blew a 120s deadline (28 messages, run #970).
-    //
-    // The first attempt at fixing that deleted every conversation the user
-    // had. It worked here and broke ASSIST-23 twice in a row: that test
-    // leans on the tool-use precedent accumulated in its own report thread,
-    // and wiping the lot took it away. A fresh story is short by
-    // construction and touches nobody else's history.
-    await page.goto('/my-stories')
-    await page.click('[data-testid="create-btn"]')
-    await page.click('[data-testid="new-story-btn"]')
-    await page.waitForURL(/\/stories\/.*\/edit/, { timeout: 15_000 })
-    const navStoryId = page.url().match(/\/stories\/([^/]+)\/edit/)?.[1]
+    await page.goto(`/stories/${storyId}/edit`)
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
 
     await page.click('[data-testid="assist-toggle"]')
@@ -2671,55 +2491,35 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     const bypass = page.locator('[data-testid="assist-bypass-toggle"]')
     if (!(await bypass.isChecked())) await bypass.check()
 
-    // Getting the model to CALL the tool is the precondition, not the thing
-    // under test — and the non-prod agent is a 1.7B, which ignores the
-    // instruction often enough to fail a single-shot ask (it did on run
-    // #962, having passed on #958). Asking again is honest here: what this
-    // test exists to prove is that a navigate call reaches the panel as a
-    // question, not that a small model is obedient. Three attempts, then a
-    // real failure.
-    const ask = page.locator('[data-testid="assist-nav"]').last()
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      await sendAssistMessage(page,
-        'Call the navigate tool with path "/map" to take me to the Atlas. ' +
-        'Use the tool — do not just describe it.')
-      if (await ask.isVisible().catch(() => false)) break
-      expect(attempt, 'the assistant never called navigate in 2 attempts')
-        .toBeLessThan(2)
-    }
+    // The toolchain script calls navigate with /about, a route the client
+    // offers, every time -- so one ask. The retry loop that sat here was for
+    // a 1.7B that ignored the instruction.
+    const reply = await sendAssistMessage(page,
+      'E2E-SCENARIO: toolchain — and then show me where these figures come from.')
+    expect(reply, `the tool chain broke: "${reply.slice(0, 300)}…"`).not.toContain('MOCK-FAIL')
 
     // Two halves of the same bug. The panel must ASK — and until it is
     // answered the user must still be where they were. Before the fix the
     // production executor dropped the navigate event entirely, so the
     // assistant said it had navigated and nothing happened; the naive fix
     // would then move people mid-task without asking.
+    const ask = page.locator('[data-testid="assist-nav"]').last()
     await expect(ask).toBeVisible({ timeout: 30_000 })
-    expect(page.url()).not.toContain('/map')
+    await expect(page).toHaveURL(/\/stories\/[^/]+\/edit/)
 
     await page.locator('[data-testid="assist-nav-go"]').last().click()
-    await page.waitForURL(/\/map/, { timeout: 15_000 })
-    expect(page.url()).toContain('/map')
-
-    // Don't accumulate a story per run.
-    if (navStoryId) {
-      const token = await freshAccessToken(page)
-      await page.request.delete(`/capi/stories/${navStoryId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {})
-    }
+    await page.waitForURL(/\/about/, { timeout: 15_000 })
   })
 
-  // ASSIST-23 runs on the scripted model, not the 1.7B. Every other
-  // assistant test in this file still drives the real one — this replaces
-  // the model for one test, not the coverage.
+  // ASSIST-23 was the first test moved onto the scripted model; every
+  // assistant test in this file runs there now.
   //
   // Why: the assertion is that a numeric claim is grounded, which needs
   // search_entities and then investigate_entity with the id the search
-  // returned. Non-prod serves only qwen3-1.7b (production defaults to the
-  // 4B), and the 1.7B skips the search often enough that the test was a coin
-  // toss — it failed the promote gate by answering about "EMENS", and passed
-  // the run before by luck. A gate that flips on model mood tells you
-  // nothing about the platform.
+  // returned. The 1.7B non-prod used to serve skipped the search often
+  // enough that the test was a coin toss — it failed the promote gate by
+  // answering about "EMENS", and passed the run before by luck. A gate that
+  // flips on model mood tells you nothing about the platform.
   //
   // The mock is not a recording: it reads the real tool results out of the
   // conversation and derives each next call from them. If search_entities
@@ -2730,26 +2530,8 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     test.setTimeout(300_000)
     if (!storyId) test.skip()
     await uiLogin(page)
-
-    // Select the scripted model for this user, and put it back afterwards —
-    // the suite shares one account, so leaving it set would silently move
-    // every later assistant test onto the mock.
-    const token = await freshAccessToken(page)
-    const pick = async (id) => page.request.put('/capi/assist/models', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { model_id: id },
-    })
-    const chose = await pick('mock-e2e')
-    test.skip(chose.status() === 422,
-      'scripted model not enabled here (assistMockModel unset)')
-    expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
-
-    try {
-      await runToolChain(page)
-    } finally {
-      // Back to the environment default whatever happened above.
-      await pick('qwen3-1.7b')
-    }
+    await onTheScriptedModel(page)
+    await runToolChain(page)
   })
 
   test('ASSIST-24: read the draft, then rewrite it whole', async ({ page }) => {
@@ -2762,66 +2544,59 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     test.setTimeout(300_000)
     if (!storyId) test.skip()
     await uiLogin(page)
+    const token = await onTheScriptedModel(page)
+    await page.goto(`/stories/${storyId}/edit`)
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    // ASSIST-20 and ASSIST-BYPASS have applied this same rewrite already.
+    const draft = `ASSIST24-${RUN_ID}`
+    await saveDraftAs(page, draft)
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    const token = await freshAccessToken(page)
-    const pick = async (id) => page.request.put('/capi/assist/models', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { model_id: id },
-    })
-    const chose = await pick('mock-e2e')
-    test.skip(chose.status() === 422,
-      'scripted model not enabled here (assistMockModel unset)')
-    expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
+    await sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.')
+    await expect(page.locator('[data-testid="assist-status"]')).toBeHidden({ timeout: 200_000 })
 
-    try {
-      await page.goto(`/stories/${storyId}/edit`)
-      await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
-      await page.click('[data-testid="assist-toggle"]')
-      await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    // The card carries the whole-body action, not an append.
+    await expect(page.locator('[data-testid="assist-proposals"]').last()).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('[data-testid="proposal-action"]').last())
+      .toContainText(/replace[ _]body/i)
 
-      await sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.')
-      await expect(page.locator('[data-testid="assist-status"]')).toBeHidden({ timeout: 200_000 })
+    await page.locator('[data-testid="proposal-apply"]').last().click()
+    await expect(page.locator('[data-testid="proposal-applied"]').last()).toBeVisible({ timeout: 5_000 })
 
-      // The card carries the whole-body action, not an append.
-      await expect(page.locator('[data-testid="assist-proposals"]').last()).toBeVisible({ timeout: 30_000 })
-      await expect(page.locator('[data-testid="proposal-action"]').last())
-        .toContainText(/replace[ _]body/i)
+    // Applied means REPLACED: the mock's marker is the body now, and the
+    // draft it was proposed against is gone.
+    const body = page.locator('[data-testid="editor-body"]')
+    await expect(body).toContainText('MOCK-REWRITE', { timeout: 5_000 })
+    await expect(body).not.toContainText(draft)
 
-      await page.locator('[data-testid="proposal-apply"]').last().click()
-      await expect(page.locator('[data-testid="proposal-applied"]').last()).toBeVisible({ timeout: 5_000 })
-
-      // Applied means REPLACED: the mock's marker is the body now, alone.
-      const body = page.locator('[data-testid="editor-body"]')
-      await expect(body).toContainText('MOCK-REWRITE', { timeout: 5_000 })
-
-      // And the stored conversation shows the read happened first — through
-      // the API, because the panel could render a card without persisting
-      // anything, which is exactly the class of bug the record exists for.
-      const conv = await page.request.get(
-        `/capi/assist/conversations/report:${storyId}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      )
-      expect(conv.ok()).toBeTruthy()
-      const messages = (await conv.json()).messages || []
-      const turnStart = messages.map((m) => m.role === 'user'
-        && (m.content || '').includes('E2E-SCENARIO: edit')).lastIndexOf(true)
-      expect(turnStart, 'this turn is missing from the record').toBeGreaterThan(-1)
-      const tools = messages.slice(turnStart)
-        .filter((m) => m.role === 'tool').map((m) => m.content)
-      expect(tools, 'read_document must be recorded').toContain('mcp__gmr__read_document')
-      expect(tools, 'replace_body must be recorded').toContain('mcp__gmr__replace_body')
-      expect(tools.indexOf('mcp__gmr__read_document'),
-        'the read must precede the proposal — you cannot revise what you have not read')
-        .toBeLessThan(tools.indexOf('mcp__gmr__replace_body'))
-      // The read stored its result: the record shows WHAT was read, not
-      // just that a read happened. Shipped with the panel rework; this is
-      // the first gate that exercises it.
-      const readRow = messages.slice(turnStart).find(
-        (m) => m.role === 'tool' && m.content === 'mcp__gmr__read_document')
-      expect(readRow.extras?.result, 'the read result was not stored').toBeTruthy()
-    } finally {
-      await pick('qwen3-1.7b')
-    }
+    // And the stored conversation shows the read happened first — through
+    // the API, because the panel could render a card without persisting
+    // anything, which is exactly the class of bug the record exists for.
+    const conv = await page.request.get(
+      `/capi/assist/conversations/report:${storyId}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    expect(conv.ok()).toBeTruthy()
+    const messages = (await conv.json()).messages || []
+    const turnStart = messages.map((m) => m.role === 'user'
+      && (m.content || '').includes('E2E-SCENARIO: edit')).lastIndexOf(true)
+    expect(turnStart, 'this turn is missing from the record').toBeGreaterThan(-1)
+    const tools = messages.slice(turnStart)
+      .filter((m) => m.role === 'tool').map((m) => m.content)
+    expect(tools, 'read_document must be recorded').toContain('mcp__gmr__read_document')
+    expect(tools, 'replace_body must be recorded').toContain('mcp__gmr__replace_body')
+    expect(tools.indexOf('mcp__gmr__read_document'),
+      'the read must precede the proposal — you cannot revise what you have not read')
+      .toBeLessThan(tools.indexOf('mcp__gmr__replace_body'))
+    // The read stored its result: the record shows WHAT was read, not just
+    // that a read happened — and what it read is the draft saved above, so
+    // the proposal followed a read of this document as it stood.
+    const readRow = messages.slice(turnStart).find(
+      (m) => m.role === 'tool' && m.content === 'mcp__gmr__read_document')
+    expect(readRow.extras?.result, 'the read result was not stored').toBeTruthy()
+    expect(String(readRow.extras.result), 'the read did not return the saved draft')
+      .toContain(draft)
   })
 
   test('ASSIST-28: the assistant reads the article on screen, not the selected chat', async ({ page }) => {
@@ -2839,79 +2614,65 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // the way the product did.
     //
     // Scripted model, because the assertion is about which document a tool
-    // read and not about a model's judgement. The 1.7B choosing to answer
+    // read and not about a model's judgement. A model choosing to answer
     // without reading would make this pass while proving nothing.
     test.setTimeout(300_000)
     if (!storyId) test.skip()
     await uiLogin(page)
+    const token = await onTheScriptedModel(page)
+    await page.goto(`/stories/${storyId}/edit`)
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    const token = await freshAccessToken(page)
-    const pick = async (id) => page.request.put('/capi/assist/models', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { model_id: id },
-    })
-    const chose = await pick('mock-e2e')
-    test.skip(chose.status() === 422,
-      'scripted model not enabled here (assistMockModel unset)')
-    expect(chose.ok(), `could not select the scripted model: ${chose.status()}`).toBeTruthy()
+    // Move off the report's own chat, the way the switcher lets anyone
+    // do in one click. The new chat is about nothing; the editor behind
+    // it still holds the article.
+    const [created] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/capi/assist/conversations')
+        && r.request().method() === 'POST', { timeout: 30_000 }),
+      page.locator('[data-testid="assist-new-conversation"]').click(),
+    ])
+    const chatKey = (await created.json()).conversation_key
+    expect(chatKey, 'the new chat must not be the report chat')
+      .toMatch(/^chat:/)
 
-    try {
-      await page.goto(`/stories/${storyId}/edit`)
-      await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
-      await page.click('[data-testid="assist-toggle"]')
-      await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    // The turn carries both facts, and they disagree: this chat, that
+    // article. Asserting on the request localises a regression to the
+    // client instead of leaving it to look like a tool failure.
+    const [streamReq] = await Promise.all([
+      page.waitForRequest((r) => r.url().includes('/assist/chat/stream'), { timeout: 30_000 }),
+      sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.'),
+    ])
+    const sent = JSON.parse(streamReq.postData() || '{}')
+    expect(sent.conversation_key, 'the turn should be in the chat we switched to')
+      .toBe(chatKey)
+    expect(sent.report_id, 'the turn must name the article on screen')
+      .toBe(storyId)
 
-      // Move off the report's own chat, the way the switcher lets anyone
-      // do in one click. The new chat is about nothing; the editor behind
-      // it still holds the article.
-      const [created] = await Promise.all([
-        page.waitForResponse((r) => r.url().includes('/capi/assist/conversations')
-          && r.request().method() === 'POST', { timeout: 30_000 }),
-        page.locator('[data-testid="assist-new-conversation"]').click(),
-      ])
-      const chatKey = (await created.json()).conversation_key
-      expect(chatKey, 'the new chat must not be the report chat')
-        .toMatch(/^chat:/)
+    await expect(page.locator('[data-testid="assist-status"]')).toBeHidden({ timeout: 200_000 })
+    // The scripted model says this out loud when the read fails, which is
+    // what the production session saw.
+    await expect(page.locator('.assist-msg--assistant').last())
+      .not.toContainText('MOCK-FAIL')
 
-      // The turn carries both facts, and they disagree: this chat, that
-      // article. Asserting on the request localises a regression to the
-      // client instead of leaving it to look like a tool failure.
-      const [streamReq] = await Promise.all([
-        page.waitForRequest((r) => r.url().includes('/assist/chat/stream'), { timeout: 30_000 }),
-        sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.'),
-      ])
-      const sent = JSON.parse(streamReq.postData() || '{}')
-      expect(sent.conversation_key, 'the turn should be in the chat we switched to')
-        .toBe(chatKey)
-      expect(sent.report_id, 'the turn must name the article on screen')
-        .toBe(storyId)
-
-      await expect(page.locator('[data-testid="assist-status"]')).toBeHidden({ timeout: 200_000 })
-      // The scripted model says this out loud when the read fails, which is
-      // what the production session saw.
-      await expect(page.locator('.assist-msg--assistant').last())
-        .not.toContainText('MOCK-FAIL')
-
-      // The proof: what read_document actually returned. It names the
-      // report it read, so the assertion is the identity of the document
-      // rather than the absence of an error.
-      const conv = await page.request.get(
-        `/capi/assist/conversations/${encodeURIComponent(chatKey)}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      )
-      expect(conv.ok(), `could not read the chat back: ${conv.status()}`).toBeTruthy()
-      const messages = (await conv.json()).messages || []
-      const readRow = messages.filter(
-        (m) => m.role === 'tool' && m.content === 'mcp__gmr__read_document').pop()
-      expect(readRow, 'read_document is missing from the record — the document '
-        + 'tools were not offered for this turn').toBeTruthy()
-      const read = JSON.parse(readRow.extras?.result || '{}')
-      expect(read.error, `read_document errored: ${read.error}`).toBeFalsy()
-      expect(read.report_id, 'the assistant read a different article than the one open')
-        .toBe(storyId)
-    } finally {
-      await pick('qwen3-1.7b')
-    }
+    // The proof: what read_document actually returned. It names the
+    // report it read, so the assertion is the identity of the document
+    // rather than the absence of an error.
+    const conv = await page.request.get(
+      `/capi/assist/conversations/${encodeURIComponent(chatKey)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    expect(conv.ok(), `could not read the chat back: ${conv.status()}`).toBeTruthy()
+    const messages = (await conv.json()).messages || []
+    const readRow = messages.filter(
+      (m) => m.role === 'tool' && m.content === 'mcp__gmr__read_document').pop()
+    expect(readRow, 'read_document is missing from the record — the document '
+      + 'tools were not offered for this turn').toBeTruthy()
+    const read = JSON.parse(readRow.extras?.result || '{}')
+    expect(read.error, `read_document errored: ${read.error}`).toBeFalsy()
+    expect(read.report_id, 'the assistant read a different article than the one open')
+      .toBe(storyId)
   })
 
   async function runToolChain(page) {
@@ -3053,8 +2814,9 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // What is being tested is the contract the server offers a visitor with
     // no session, and that contract is observable without a single token:
     // the stream opens, and everything that would spend an account stays
-    // shut. Asserting on a 1.7B's tool choice would make this test measure
-    // the model instead.
+    // shut. Nothing here reads the reply, so it holds whichever model the
+    // environment answers visitors with (the scripted one, in testing and
+    // staging), and the one turn it sends names no script.
     test.setTimeout(120_000)
 
     // The `request` fixture is already anonymous for our purposes: the
@@ -3159,9 +2921,9 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
   })
 
   test('ASSIST-HISTORY: the conversation records what the agent actually did', async ({ page }) => {
-    test.setTimeout(420_000)
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
+    test.setTimeout(300_000)
     await uiLogin(page)
+    await onTheScriptedModel(page)
 
     // Its own story, so the conversation is short by construction and this
     // test reads only its own turns.
@@ -3175,17 +2937,13 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await page.click('[data-testid="assist-toggle"]')
     await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    // A prompt that cannot be answered without a tool. Two attempts: the
-    // non-prod agent is a 1.7B and the point here is the record it leaves,
-    // not its obedience.
+    // A turn of tool calls, the first of them search_entities. The point
+    // here is the record it leaves.
     const bubble = page.locator('[data-testid^="tool-call-"]')
       .filter({ hasNot: page.locator('[data-testid="tool-call-body"]') })
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      await sendAssistMessage(page,
-        'Search the GMR graph for Siemens AG using the search_entities tool.')
-      if (await bubble.first().isVisible().catch(() => false)) break
-      expect(attempt, 'the assistant never called a tool in 2 attempts').toBeLessThan(2)
-    }
+    await sendAssistMessage(page,
+      'E2E-SCENARIO: toolchain — search the graph for Siemens AG.')
+    await expect(bubble.first(), 'the assistant called no tool').toBeVisible()
 
     // ── What the server kept ───────────────────────────────────
     //
@@ -3228,15 +2986,16 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     expect(call.id, 'the tool row has no id to link to').toBeTruthy()
 
     // The answer records which model produced it. Every row in production
-    // was NULL before this.
+    // was NULL before this. Here it must be the scripted one: the record is
+    // also the proof that the gate spent nothing.
     const answers = messages.filter((m) => m.role === 'assistant')
-    if (answers.length) {
-      expect(answers[answers.length - 1].model,
-        'the assistant row does not say which model answered').toBeTruthy()
-    }
+    expect(answers.length, 'no answer recorded').toBeGreaterThan(0)
+    expect(answers[answers.length - 1].model,
+      'the assistant row does not name the scripted model').toBe('mock-e2e')
 
-    // The user turn carries a real token count, not the character estimate
-    // that the reconciliation silently failed to replace.
+    // The user turn carries a token count. The scripted model reports no
+    // usage, so this is the server's estimate; that a real count replaces it
+    // takes a real model, which the gate no longer runs.
     const asked = messages.filter((m) => m.role === 'user')
     expect(asked[0].tokens_in).toBeGreaterThan(0)
 
@@ -3263,8 +3022,8 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
 
   test('ASSIST-25: full assistant→edit→save→reload round-trip', async ({ page }) => {
     test.setTimeout(300_000)
-    test.skip(!(await llmAvailable()), 'assistant LLM unavailable in this environment (upstream key rejected)')
     await uiLogin(page)
+    await onTheScriptedModel(page)
 
     // Use a fresh report so this test doesn't fight ASSIST-20's
     // editor state (and so it can run in isolation in dev too).
@@ -3278,29 +3037,28 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // Set a title so the report has something the user could find again.
     await page.fill('[data-testid="story-title-input"]', `Smoke Round-Trip ${RUN_ID.slice(0, 8)}`)
 
-    // Open assistant.
+    // A saved draft for the rewrite to replace. After the reload below, the
+    // rewrite being there and this being gone is what says the applied body
+    // was saved -- not the draft from before the turn.
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    const marker = `RT-${RUN_ID.slice(0, 8)}`
+    await saveDraftAs(page, marker)
+
+    // Open assistant.
     await page.click('[data-testid="assist-toggle"]')
     await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-    // Ask for something simple enough not to bleed tokens but real
-    // enough to need a tool call. The marker pins persistence at the
-    // end — the model echoes it because we ask explicitly.
-    const marker = `RT-${RUN_ID.slice(0, 8)}`
-    await sendAssistMessage(page,
-      `Use the read_document tool, then the replace_body tool, to make this ` +
-      `report a brief one-paragraph note about Apple Inc. (AAPL). The ` +
-      `paragraph MUST contain the literal string ${marker}. One paragraph ` +
-      `total — keep it short.`)
+    // The edit script: read_document, then a replace_body proposal.
+    await sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.')
 
-    // A proposal must arrive. If it doesn't, the model picked the wrong
-    // tool — that's a regression we want loud, not silent.
+    // A proposal must arrive. If it doesn't, the document tools broke —
+    // that's a regression we want loud, not silent.
     await expect(page.locator('[data-testid="assist-proposals"]').last()).toBeVisible({ timeout: 30_000 })
     await page.locator('[data-testid="proposal-apply"]').last().click()
     await expect(page.locator('[data-testid="proposal-applied"]').last()).toBeVisible({ timeout: 10_000 })
 
-    // Editor body has the marker (apply-time persistence — was the bug).
-    await expect(page.locator('.tiptap-editor .tiptap')).toContainText(marker, { timeout: 10_000 })
+    // Editor body has the rewrite (apply-time persistence — was the bug).
+    await expect(page.locator('.tiptap-editor .tiptap')).toContainText('MOCK-REWRITE', { timeout: 10_000 })
 
     // Close the assist panel so its DOM doesn't intercept the Save
     // button click. The panel is an overlay that visually sits above
@@ -3316,12 +3074,13 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     await expect(page.locator('[data-testid="save-story"]')).toBeEnabled({ timeout: 10_000 })
 
     // The real persistence check: reload the page (full reset of the
-    // editor, fresh fetch from the API) and confirm the marker survives.
+    // editor, fresh fetch from the API) and confirm the rewrite survives.
     // Pre-fix, the apply mutated the editor in-memory only — reload
     // wiped it. This is the gate that would have caught the bug.
     await page.reload()
     await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 15_000 })
-    await expect(page.locator('.tiptap-editor .tiptap')).toContainText(marker, { timeout: 15_000 })
+    await expect(page.locator('.tiptap-editor .tiptap')).toContainText('MOCK-REWRITE', { timeout: 15_000 })
+    await expect(page.locator('.tiptap-editor .tiptap')).not.toContainText(marker)
 
     // Light follow-up edit: type a single character at the end and save
     // again. Catches the "save broken after assistant edit" tail of the
@@ -3350,51 +3109,34 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     test.setTimeout(180_000)
     if (!storyId) test.skip()
     await uiLogin(page)
-    // The SPA keeps its access token in memory now; localStorage
-    // 'gmr-token' is only whatever storageState happened to carry, and a
-    // null token made this PUT 401 SILENTLY — the turn then ran on the
-    // real model and answered from the global history instead of echoing
-    // (run 28614). Use the injected bootstrap token and assert the switch.
-    const token = await freshAccessToken(page)
-    const pick = async (id) => page.request.put('/capi/assist/models', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { model_id: id },
-    })
-    const chose = await pick('mock-e2e')
-    test.skip(chose.status() === 422,
-      'scripted model not enabled here (assistMockModel unset)')
-    expect(chose.ok(),
-      `could not select the scripted model: ${chose.status()}`).toBeTruthy()
-    try {
-      await page.goto(`/stories/${storyId}/edit`)
-      await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
-      await page.click('[data-testid="assist-toggle"]')
-      await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    await onTheScriptedModel(page)
 
-      const marker = `REVISIT-${RUN_ID.slice(0, 8)}`
-      const reply = await sendAssistMessage(page, `E2E-SCENARIO: echo ${marker}`)
-      expect(reply).toContain(marker)
+    await page.goto(`/stories/${storyId}/edit`)
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-      // The app restart the user performed, scripted.
-      await page.reload()
-      await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 15_000 })
-      await page.click('[data-testid="assist-toggle"]')
-      await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    const marker = `REVISIT-${RUN_ID.slice(0, 8)}`
+    const reply = await sendAssistMessage(page, `E2E-SCENARIO: echo ${marker}`)
+    expect(reply).toContain(marker)
 
-      // The prompt is still here...
-      await expect(page.locator('[data-testid="assist-messages"]'))
-        .toContainText(marker, { timeout: 15_000 })
-      // ...and so is the way to every other chat. The switcher used to be
-      // absent on report pages, which is what made this chat "hidden".
-      await expect(page.locator('[data-testid="assist-conversation-bar"]'),
-        'the conversation switcher must exist on a report page')
-        .toBeVisible({ timeout: 5_000 })
-      await page.click('[data-testid="assist-conversation-switcher"]')
-      await expect(page.locator('[data-testid="assist-conversation-list"]'))
-        .toBeVisible({ timeout: 5_000 })
-    } finally {
-      await pick('qwen3-1.7b')
-    }
+    // The app restart the user performed, scripted.
+    await page.reload()
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 15_000 })
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+
+    // The prompt is still here...
+    await expect(page.locator('[data-testid="assist-messages"]'))
+      .toContainText(marker, { timeout: 15_000 })
+    // ...and so is the way to every other chat. The switcher used to be
+    // absent on report pages, which is what made this chat "hidden".
+    await expect(page.locator('[data-testid="assist-conversation-bar"]'),
+      'the conversation switcher must exist on a report page')
+      .toBeVisible({ timeout: 5_000 })
+    await page.click('[data-testid="assist-conversation-switcher"]')
+    await expect(page.locator('[data-testid="assist-conversation-list"]'))
+      .toBeVisible({ timeout: 5_000 })
   })
 
   test('ASSIST-27: an open-ended turn of six tool calls completes and the UI survives it', async ({ page }) => {
@@ -3408,68 +3150,50 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     test.setTimeout(300_000)
     if (!storyId) test.skip()
     await uiLogin(page)
-    // The SPA keeps its access token in memory now; localStorage
-    // 'gmr-token' is only whatever storageState happened to carry, and a
-    // null token made this PUT 401 SILENTLY — the turn then ran on the
-    // real model and answered from the global history instead of echoing
-    // (run 28614). Use the injected bootstrap token and assert the switch.
-    const token = await freshAccessToken(page)
-    const pick = async (id) => page.request.put('/capi/assist/models', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { model_id: id },
-    })
-    const chose = await pick('mock-e2e')
-    test.skip(chose.status() === 422,
-      'scripted model not enabled here (assistMockModel unset)')
-    expect(chose.ok(),
-      `could not select the scripted model: ${chose.status()}`).toBeTruthy()
-    try {
-      await page.goto(`/stories/${storyId}/edit`)
-      await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
-      await page.click('[data-testid="assist-toggle"]')
-      await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    const token = await onTheScriptedModel(page)
+    await page.goto(`/stories/${storyId}/edit`)
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
 
-      const reply = await sendAssistMessage(page,
-        'E2E-SCENARIO: marathon — investigate EU procurement end to end.')
-      expect(reply, `marathon broke: "${reply.slice(0, 300)}…"`)
-        .toContain('MOCK-MARATHON-DONE')
+    const reply = await sendAssistMessage(page,
+      'E2E-SCENARIO: marathon — investigate EU procurement end to end.')
+    expect(reply, `marathon broke: "${reply.slice(0, 300)}…"`)
+      .toContain('MOCK-MARATHON-DONE')
 
-      // Navigate asks; it must not move an editing user.
-      const navPrompt = page.locator('[data-testid="assist-nav"]')
-      if (await navPrompt.isVisible().catch(() => false)) {
-        await page.click('[data-testid="assist-nav-stay"]')
-      }
-
-      // Every call in the record, this turn.
-      const conv = await page.request.get(
-        `/capi/assist/conversations/report:${storyId}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      )
-      const messages = (await conv.json()).messages || []
-      const turnStart = messages.map((m) => m.role === 'user'
-        && (m.content || '').includes('marathon')).lastIndexOf(true)
-      expect(turnStart).toBeGreaterThan(-1)
-      const called = messages.slice(turnStart)
-        .filter((m) => m.role === 'tool').map((m) => m.content)
-      expect(called.length,
-        `expected six tool calls, got ${JSON.stringify(called)}`)
-        .toBeGreaterThanOrEqual(6)
-      for (const name of ['mcp__gmr__search_entities',
-        'mcp__gmr__investigate_entity', 'mcp__gmr__query_graph',
-        'mcp__gmr__calculate', 'navigate']) {
-        expect(called, `${name} missing`).toContain(name)
-      }
-
-      // The tab survived: the working is on screen and the input still
-      // types. A frozen renderer fails both.
-      const bubbles = page.locator('.assist-msg--tool')
-      expect(await bubbles.count()).toBeGreaterThanOrEqual(5)
-      await page.fill('[data-testid="assist-input"]', 'still alive?')
-      await expect(page.locator('[data-testid="assist-input"]'))
-        .toHaveValue('still alive?')
-    } finally {
-      await pick('qwen3-1.7b')
+    // Navigate asks; it must not move an editing user.
+    const navPrompt = page.locator('[data-testid="assist-nav"]')
+    if (await navPrompt.isVisible().catch(() => false)) {
+      await page.click('[data-testid="assist-nav-stay"]')
     }
+
+    // Every call in the record, this turn.
+    const conv = await page.request.get(
+      `/capi/assist/conversations/report:${storyId}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    const messages = (await conv.json()).messages || []
+    const turnStart = messages.map((m) => m.role === 'user'
+      && (m.content || '').includes('marathon')).lastIndexOf(true)
+    expect(turnStart).toBeGreaterThan(-1)
+    const called = messages.slice(turnStart)
+      .filter((m) => m.role === 'tool').map((m) => m.content)
+    expect(called.length,
+      `expected six tool calls, got ${JSON.stringify(called)}`)
+      .toBeGreaterThanOrEqual(6)
+    for (const name of ['mcp__gmr__search_entities',
+      'mcp__gmr__investigate_entity', 'mcp__gmr__query_graph',
+      'mcp__gmr__calculate', 'navigate']) {
+      expect(called, `${name} missing`).toContain(name)
+    }
+
+    // The tab survived: the working is on screen and the input still
+    // types. A frozen renderer fails both.
+    const bubbles = page.locator('.assist-msg--tool')
+    expect(await bubbles.count()).toBeGreaterThanOrEqual(5)
+    await page.fill('[data-testid="assist-input"]', 'still alive?')
+    await expect(page.locator('[data-testid="assist-input"]'))
+      .toHaveValue('still alive?')
   })
 
   // ── Reviews ──────────────────────────────────────────────────────
