@@ -8,7 +8,7 @@
  *   AI-02 — a signed-in question on the scripted model is in the record: the
  *           question, the kept answer, the tools it ran, its answer's id, and
  *           the account that asked; the summary counts it.
- *   AI-03 — the admin page lists it, finds it by search and opens it in full.
+ *   AI-03 — the admin page finds it by search and opens it in full.
  *   AI-04 — the privacy policy says that the administrators read it, and for
  *           how long it is kept.
  *
@@ -106,14 +106,14 @@ test.describe('AI activity', () => {
     await askedOnce(request, async () => {
       const ctx = await signedOut(browser)
       try {
-        // An administrator's browser as it comes back from a refresh: the page
-        // draws itself from this `user`; the API goes by the token.
-        await ctx.route('**/capi/auth/refresh', (route) => route.fulfill({
-          json: { access_token: token, token_type: 'bearer', user: { name: 'e2e', trust_level: 'admin' } },
-        }))
+        // An administrator's browser, signed in from its first paint: /admin/*
+        // is gated, and the gate reads the session before a refresh could
+        // answer, so a session that arrives by refresh is sent to /login. The
+        // page itself goes by the token; the hub's card is a unit test's.
+        await ctx.addInitScript((t) => { globalThis.__FONTEM_BOOTSTRAP_TOKEN__ = t }, token)
         const page = await ctx.newPage()
-        await page.goto('/admin')
-        await page.locator('a[href="/admin/ai"]').click()
+        await page.goto('/admin/ai')
+        await expect(page).toHaveURL(/\/admin\/ai$/)
         await expect(page.getByTestId('admin-ai-summary')).toBeVisible({ timeout: 20_000 })
         await page.getByTestId('admin-ai-search').fill(`audit ${RUN}`)
         await page.getByTestId('admin-ai-search-go').click()
