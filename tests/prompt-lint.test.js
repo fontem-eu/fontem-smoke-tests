@@ -1,149 +1,87 @@
-// Static lint over tests/smoke.spec.js — guarantees every "Use the X
-// tool" / "Call the X tool" reference in an assistant prompt names a
-// tool the server actually OFFERS. Runs as a regular `node --test`
-// suite (no Playwright, no browser, ~10 ms): if a tool gets renamed or
-// withdrawn, this fails before anyone discovers it via a 15-minute
-// promote gate.
+// Static lint over the e2e specs' assistant turns. Runs as a regular
+// `node --test` suite (no Playwright, no browser, ~10 ms): a mistake here
+// fails before anyone discovers it via a 15-minute promote gate.
 //
-// It did not, once, and that is the reason it looks like this. The
-// catalog below used to mirror `mistral_client.py` — a file that no
-// longer exists — and listed `propose_edit` plus five generated
-// endpoints that were deliberately withdrawn from the offered surface.
-// So the lint went on approving prompts that ordered the model to call
-// a tool it had never been given. On 2026-09-01 the promote gate spent
-// fifteen minutes on ASSIST-25 before failing it: told to use
-// propose_edit, the model had nothing to call and wandered until the
-// 200s stream deadline. The lint that exists to prevent exactly that
-// was green.
+// Every assistant turn the gate sends is scripted. The test puts the
+// account on `mock-e2e` and names a script with "E2E-SCENARIO: <name>"
+// (fontem-community-api src/assistant/mock_llm.py). Two mistakes are cheap
+// to make and expensive to find:
 //
-// A stale guard is worse than no guard: it answers the question you
-// meant to ask with the wrong data and looks like coverage. Hence the
-// pointers below name files, symbols AND the reason each list exists,
-// so the next person renaming a tool can find every place to change.
+//   - A script name the mock does not have. It answers "MOCK-OK: no
+//     scenario requested; nothing to do." and the test fails later, on a
+//     tool call that never happened, looking like a platform bug.
+//   - Selecting any other model. The only real one left is hosted and paid
+//     per turn: on the gate it would spend money on every promotion and trip
+//     the shared account's daily spending cap. Real-model behaviour is the
+//     metered eval harness's to measure, in fontem-community-api.
 //
-// The pinned catalog MUST mirror what the server offers:
-//   - `OFFERED_BUILTINS` in fontem-community-api
-//     src/assistant/engine_tools.py — the built-ins the model is given.
-//     NOT `_TOOLS` in tool_runtime.py: that is what is IMPLEMENTED, and
-//     it still carries retired verbs (propose_edit, find_paths) so that
-//     saved conversations keep rendering. Implemented ≠ offered, and
-//     the prompts must name the offered set.
-//   - `OFFERED_GENERATED` in the same file (get_doc, get_schema).
-//   - `STUDIO_TOOLS` in src/assistant/studio_tools.py.
-//   - `NAVIGATE_TOOL_NAME` in src/assistant/navigation.py.
+// This file used to check that prompts telling a real model to "Use the X
+// tool" named a tool the server offered. No prompt addresses a real model
+// now, and the mock ignores the prose after the script name, so that check
+// went with them.
 //
-// We mirror by hand (a few strings) rather than vendoring across repos
-// because the catalogs change rarely and a cross-repo build step would
-// be heavier than the bug we're guarding against.
+// SCRIPTS mirrors `SCRIPTS` in mock_llm.py by hand, as the tool catalogue
+// was: it changes rarely, and a cross-repo build step would be heavier than
+// the mistake it guards against. Add a script there first, then here.
 import { describe, it } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const SMOKE_SPEC = readFileSync(join(HERE, 'smoke.spec.js'), 'utf8')
+const SPECS = readdirSync(HERE).filter((f) => f.endsWith('.spec.js'))
+  .map((file) => ({ file, source: readFileSync(join(HERE, file), 'utf8') }))
 
-// The names as a prompt writes them — the server's mcp__gmr__ prefix is
-// an implementation detail the model's tool array carries, not
-// something a person types into a sentence.
-const OFFERED_TOOLS = new Set([
-  // engine_tools.OFFERED_BUILTINS
-  'search_entities',
-  'investigate_entity',
-  'read_document',
-  'set_title',
-  'set_abstract',
-  'replace_body',
-  'insert_widget',
-  'insert_studio_plot',
-  'query_graph',
-  'calculate',
-  // engine_tools.OFFERED_GENERATED
-  'get_doc',
-  'get_schema',
-  // navigation.NAVIGATE_TOOL_NAME
-  'navigate',
-  // studio_tools.STUDIO_TOOLS
-  'studio_list_projects',
-  'studio_get_project',
-  'studio_create_project',
-  'studio_rename_project',
-  'studio_add_query',
-  'studio_update_query',
-  'studio_run_query',
-  'studio_add_plot',
-  'studio_update_plot',
+// mock_llm.SCRIPTS
+const SCRIPTS = new Set([
+  'ask-research', 'ask-anonymous', 'ask-sandbox', 'ask-check', 'ask-revise',
+  'ask-revise-again', 'toolchain', 'marathon', 'echo', 'edit', 'studio',
+  'studio-bad', 'studio-write',
 ])
 
-// Retired: implemented for stored conversations, never offered. Naming
-// one in a prompt is the specific mistake this file exists to catch, so
-// it earns its own message rather than "unknown tool".
-const RETIRED_TOOLS = new Set(['propose_edit', 'find_paths'])
-
-/** The spec with its commentary removed.
- *
- * Comments discuss retired tools on purpose — the history of why
- * propose_edit went away is worth keeping next to the tests it shaped.
- * Only what reaches the model is linted. */
-function promptSource(source) {
+/** What reaches the model or the API: the source with its commentary removed. */
+function code(source) {
   return source.split('\n')
     .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
     .join('\n')
 }
 
-/** Every tool named in an instruction to the model. */
-function toolReferences(source) {
-  return [...promptSource(source).matchAll(/(?:Use|Call) the ([a-z_]+) tool/g)]
-    .map((m) => m[1])
+/** Every script named in a spec. The mock takes the first word after the
+ *  marker, lower-cased, so this does too. */
+function scenarios(source) {
+  return [...code(source).matchAll(/E2E-SCENARIO:\s*([A-Za-z0-9-]+)/g)]
+    .map((m) => m[1].toLowerCase())
 }
 
-/** Retired names anywhere in a prompt, including the bare "Use propose_edit"
- *  phrasing that the "the X tool" pattern above does not match — ASSIST-25
- *  was written that way and slipped past the first version of this lint. */
-function retiredMentions(source) {
-  const text = promptSource(source)
-  return [...RETIRED_TOOLS].filter((t) => new RegExp(`\\b${t}\\b`).test(text))
-}
-
-describe('smoke prompt tool references', () => {
-  it('names at least one tool — the spec has not moved out from under us', () => {
-    assert.ok(toolReferences(SMOKE_SPEC).length > 0,
-      'no "Use/Call the X tool" references found — did the smoke spec move?')
+describe('scripted assistant turns', () => {
+  it('the specs still send scripted turns — they have not moved out from under us', () => {
+    const smoke = SPECS.find((s) => s.file === 'smoke.spec.js')
+    assert.ok(smoke, 'smoke.spec.js is not next to this file')
+    assert.ok(scenarios(smoke.source).length > 0,
+      'no "E2E-SCENARIO: <name>" in smoke.spec.js — did the assistant tests move?')
   })
 
-  it('never orders the model to call a retired tool', () => {
-    const retired = retiredMentions(SMOKE_SPEC)
-    assert.deepEqual(retired, [],
-      `smoke prompts name retired tool(s): ${retired.join(', ')}. These are `
-      + `implemented but NOT offered (see OFFERED_BUILTINS in `
-      + `fontem-community-api src/assistant/engine_tools.py), so the model `
-      + `cannot call them: it will wander until the stream deadline and the `
-      + `gate will fail on a timeout that looks like slowness. Name a tool `
-      + `from the offered set instead.`)
-  })
-
-  it('every "Use/Call the X tool" reference names an offered tool', () => {
-    const unknown = [...new Set(toolReferences(SMOKE_SPEC))]
-      .filter((t) => !OFFERED_TOOLS.has(t) && !RETIRED_TOOLS.has(t))
+  it('every E2E-SCENARIO names a script the mock has', () => {
+    const unknown = SPECS.flatMap(({ file, source }) =>
+      scenarios(source).filter((name) => !SCRIPTS.has(name)).map((name) => `${file}: ${name}`))
     assert.deepEqual(unknown, [],
-      `Tool(s) named in smoke prompts but not offered by the server: `
-      + `${unknown.join(', ')}. Mirror the canonical name from `
-      + `fontem-community-api src/assistant/engine_tools.py `
-      + `(OFFERED_BUILTINS / OFFERED_GENERATED), studio_tools.py or `
-      + `navigation.py into OFFERED_TOOLS here, or fix the prompt.`)
+      `Script(s) the mock does not have: ${unknown.join(', ')}. It would answer `
+      + `"no scenario requested" and the test would fail somewhere downstream. `
+      + `Use a script from SCRIPTS in fontem-community-api `
+      + `src/assistant/mock_llm.py, or add one there and mirror it here.`)
   })
 
-  it('no prompt still passes a propose_edit action= argument', () => {
-    // propose_edit took `action="insert_content"` and friends. The verbs
-    // that replaced it each take their own parameters, so a surviving
-    // action= is a prompt that was never migrated.
-    const actions = [...promptSource(SMOKE_SPEC).matchAll(/action="([a-z_]+)"/g)]
-      .map((m) => m[1])
-    assert.deepEqual(actions, [],
-      `smoke prompts still pass propose_edit action(s): `
-      + `${[...new Set(actions)].join(', ')}. propose_edit is retired; use `
-      + `set_title / set_abstract / replace_body / insert_widget, each of `
-      + `which takes its own arguments.`)
+  it('no spec selects a model but the scripted one', () => {
+    // Every model_id a spec sends is the literal 'mock-e2e'. A variable is
+    // refused too: that is how a restore to a real model used to be written.
+    const chosen = SPECS.flatMap(({ file, source }) =>
+      [...code(source).matchAll(/model_id:\s*([^\s,}]+)/g)].map((m) => `${file}: ${m[1]}`))
+    assert.ok(chosen.length > 0, 'no spec selects a model — did the selection move?')
+    const other = chosen.filter((c) => !c.endsWith(": 'mock-e2e'"))
+    assert.deepEqual(other, [],
+      `Spec(s) selecting something other than mock-e2e: ${other.join(', ')}. `
+      + `A real model is paid per turn and would trip the shared account's `
+      + `spending cap; the gate runs on the scripted model only.`)
   })
 })
