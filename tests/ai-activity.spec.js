@@ -19,7 +19,9 @@
 import { test, expect, bootstrapToken, adminToken } from './baseTest.js'
 
 const RUN = String(Date.now())
-const QUESTION = `E2E-SCENARIO: ask-research audit ${RUN}?`
+/** One question per test: each looks for its own row, and two tests asking the
+ * same thing in one run would each find the other's too. */
+const questionFor = (test) => `E2E-SCENARIO: ask-research audit ${test} ${RUN}?`
 
 function events(body) {
   return body.split('\n\n').map((block) => {
@@ -40,7 +42,7 @@ function signedOut(browser) {
 /** Ask one question as the shared account on the scripted model, then remove
  * the answer. The account stays on the scripted model: the gate runs on nothing
  * else, and the local model it used to go back to no longer exists. */
-async function askedOnce(request, body) {
+async function askedOnce(request, question, body) {
   const token = await bootstrapToken()
   test.skip(!token, 'needs the signed-in account')
   const headers = { Authorization: `Bearer ${token}` }
@@ -50,7 +52,7 @@ async function askedOnce(request, body) {
   let answerId = null
   try {
     const res = await request.post('/capi/ask/stream', {
-      headers, data: { query: QUESTION, route: 'research' }, timeout: 120_000 })
+      headers, data: { query: question, route: 'research' }, timeout: 120_000 })
     expect(res.status()).toBe(200)
     answerId = events(await res.text()).find((e) => e.name === 'ask_answer')?.data.answer_id
     expect(answerId, 'the question was answered').toBeTruthy()
@@ -78,8 +80,9 @@ test.describe('AI activity', () => {
     const token = adminToken()
     test.skip(!token, 'no administrator token in this run')
     const admin = { Authorization: `Bearer ${token}` }
-    await askedOnce(request, async (answerId) => {
-      const listed = await request.get(`/capi/admin/ai/interactions?q=${encodeURIComponent(`audit ${RUN}`)}`, { headers: admin })
+    const question = questionFor('AI-02')
+    await askedOnce(request, question, async (answerId) => {
+      const listed = await request.get(`/capi/admin/ai/interactions?q=${encodeURIComponent(`audit AI-02 ${RUN}`)}`, { headers: admin })
       expect(listed.status()).toBe(200)
       const rows = (await listed.json()).interactions
       expect(rows, 'exactly this run\'s question').toHaveLength(1)
@@ -89,7 +92,7 @@ test.describe('AI activity', () => {
       expect(row.tools).toBeGreaterThan(0)
 
       const detail = await (await request.get(`/capi/admin/ai/interactions/${row.id}`, { headers: admin })).json()
-      expect(detail.question).toBe(QUESTION)
+      expect(detail.question).toBe(question)
       expect(detail.reply.length, 'the kept answer').toBeGreaterThan(0)
       expect(detail.tools.map((t) => t.tool).length).toBe(row.tools)
       expect(detail.model, 'the model that answered').toBeTruthy()
@@ -103,7 +106,8 @@ test.describe('AI activity', () => {
   test('AI-03: the admin page finds it and opens it in full', async ({ browser, request }) => {
     const token = adminToken()
     test.skip(!token, 'no administrator token in this run')
-    await askedOnce(request, async () => {
+    const question = questionFor('AI-03')
+    await askedOnce(request, question, async () => {
       const ctx = await signedOut(browser)
       try {
         // An administrator's browser, signed in from its first paint: /admin/*
@@ -115,12 +119,12 @@ test.describe('AI activity', () => {
         await page.goto('/admin/ai')
         await expect(page).toHaveURL(/\/admin\/ai$/)
         await expect(page.getByTestId('admin-ai-summary')).toBeVisible({ timeout: 20_000 })
-        await page.getByTestId('admin-ai-search').fill(`audit ${RUN}`)
+        await page.getByTestId('admin-ai-search').fill(`audit AI-03 ${RUN}`)
         await page.getByTestId('admin-ai-search-go').click()
-        const row = page.locator('[data-testid^="admin-ai-row-"]').filter({ hasText: QUESTION })
+        const row = page.locator('[data-testid^="admin-ai-row-"]').filter({ hasText: question })
         await expect(row).toHaveCount(1, { timeout: 20_000 })
         await row.click()
-        await expect(page.getByTestId('admin-ai-detail-question')).toHaveText(QUESTION, { timeout: 20_000 })
+        await expect(page.getByTestId('admin-ai-detail-question')).toHaveText(question, { timeout: 20_000 })
         await expect(page.getByTestId('admin-ai-detail-tools')).toBeVisible()
         await expect(page.getByTestId('admin-ai-detail-answer')).toBeVisible()
       } finally {
