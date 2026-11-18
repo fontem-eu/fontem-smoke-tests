@@ -2809,14 +2809,12 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     }
   })
 
-  test('ASSIST-ANON: a signed-out visitor gets the assistant, and only the small one', async ({ browser, request }) => {
-    // Deliberately does not depend on the model choosing to call navigate.
-    // What is being tested is the contract the server offers a visitor with
-    // no session, and that contract is observable without a single token:
-    // the stream opens, and everything that would spend an account stays
-    // shut. Nothing here reads the reply, so it holds whichever model the
-    // environment answers visitors with (the scripted one, in testing and
-    // staging), and the one turn it sends names no script.
+  test('ASSIST-ANON: a signed-out visitor can read the data, and nothing more', async ({ browser, request }) => {
+    // The contract the server offers a visitor with no session: the read-only
+    // tools work, on the scripted model (the one testing and staging answer
+    // visitors with), and everything that would spend an account stays shut.
+    // `toolchain` searches, opens the company, reads a doc and navigates, all
+    // of which a visitor may do since community-api #392's read-only tools.
     test.setTimeout(120_000)
 
     // The `request` fixture is already anonymous for our purposes: the
@@ -2828,11 +2826,12 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     // model picker showing up against testing is what gave it away.
     const stream = await request.post('/capi/assist/chat/stream', {
       data: {
-        message: 'what is on this site?',
+        message: 'E2E-SCENARIO: toolchain',
         conversation_key: `anon-smoke-${RUN_ID.slice(0, 8)}`,
         context_block: '',
+        nav: { current: '/about', title: 'About', routes: [{ path: '/about', description: 'About Dargle' }] },
       },
-      timeout: 60_000,
+      timeout: 90_000,
     })
     // 429 is not a failure here, it is the other half of the same feature:
     // the allowance is 20/hour per IP, and CI shares an address, so a
@@ -2849,6 +2848,13 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
         + 'address this hour; the stream body check is the one thing skipped.')
     } else {
       expect(stream.headers()['content-type']).toContain('text/event-stream')
+      const body = await stream.text()
+      const used = body.split('\n\n')
+        .filter((block) => block.startsWith('event: tool_result'))
+        .map((block) => JSON.parse(block.split('\n').find((l) => l.startsWith('data:')).slice(5)).tool)
+      expect(used, 'a visitor reads the data with the read-only tools')
+        .toEqual(expect.arrayContaining(['mcp__gmr__search_entities', 'mcp__gmr__investigate_entity', 'get_doc']))
+      expect(body, 'and gets the answer they lead to').toContain('Siemens AG has')
     }
 
     // The rest of the assistant still needs an account. If any of these
