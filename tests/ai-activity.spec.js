@@ -141,7 +141,9 @@ test.describe('AI activity', () => {
       const page = await ctx.newPage()
       await page.goto('/privacy')
       await expect(page.getByText('administrators can read everything put to the assistant')).toBeVisible({ timeout: 20_000 })
-      await expect(page.getByText(/kept for 12 months/)).toBeVisible()
+      await expect(page.getByText(/The record is kept for 12 months/)).toBeVisible()
+      // And where the policy says an account can be deleted with all its data.
+      await expect(page.getByText(/only exception is the record of exchanges/)).toBeVisible()
     } finally {
       await ctx.close()
     }
