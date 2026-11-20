@@ -3199,6 +3199,102 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     }
   })
 
+  test('ASSIST-DETACHED: a turn carries on without the browser, and can be stopped', async ({ page }) => {
+    // The owner's report (2026-11-20): on a phone the assistant only worked
+    // while the browser stayed open. Switching apps dropped the connection,
+    // the server cancelled the turn, and nothing of it was kept. A signed-in
+    // turn now runs on its own (community-api src/assistant/turns.py) and the
+    // panel picks it up again. `slow` is three calculations, 3 s apart, so
+    // the turn is still running when the connection goes.
+    test.setTimeout(240_000)
+    await uiLogin(page)
+    const token = await onTheScriptedModel(page)
+    const auth = { Authorization: `Bearer ${token}` }
+
+    await page.goto('/my-stories')
+    await page.click('[data-testid="create-btn"]')
+    await page.click('[data-testid="new-story-btn"]')
+    await page.waitForURL(/\/stories\/.*\/edit/, { timeout: 15_000 })
+    const story = page.url().match(/\/stories\/([^/]+)\/edit/)?.[1]
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+
+    // ── The page goes away mid-turn, and the answer still arrives ──────
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    await page.fill('[data-testid="assist-input"]', 'E2E-SCENARIO: slow')
+    await page.click('[data-testid="assist-send"]')
+    const bubble = page.locator('[data-testid^="tool-call-"]')
+      .filter({ hasNot: page.locator('[data-testid="tool-call-body"]') })
+    await expect(bubble.first(), 'the turn never started').toBeVisible({ timeout: 30_000 })
+    // The connection drops here, as it does when a phone switches apps.
+    await page.reload()
+    await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 15_000 })
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+    // Nothing is sent again: the panel finds the turn running and waits for it.
+    await expect(page.locator('[data-testid="assist-messages"]'),
+      'the answer of a turn whose page went away never arrived')
+      .toContainText('MOCK-SLOW-DONE', { timeout: 60_000 })
+    await expect(page.locator('[data-testid="assist-status"]')).toBeHidden({ timeout: 10_000 })
+
+    // ── Over the API: a dropped stream, the turn reported, then stopped ──
+    const key = `report:${story}`
+    const started = await page.evaluate(async ({ auth, key }) => {
+      const ctrl = new AbortController()
+      const res = await fetch('/capi/assist/chat/stream', {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'E2E-SCENARIO: slow', conversation_key: key, context_block: '' }),
+        signal: ctrl.signal,
+      })
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let seen = ''
+      while (!seen.includes('\n\n')) {
+        const { done, value } = await reader.read()
+        if (done) break
+        seen += decoder.decode(value, { stream: true })
+      }
+      ctrl.abort()
+      return { status: res.status, first: seen.split('\n\n')[0] }
+    }, { auth, key })
+    expect(started.status).toBe(200)
+    expect(started.first, 'the stream did not name its turn first').toMatch(/^event: turn\n/)
+    const turnId = JSON.parse(started.first.split('data: ')[1]).turn_id
+
+    const pageOf = async () => (await page.request.get(
+      `/capi/assist/conversations/${encodeURIComponent(key)}/messages`, { headers: auth })).json()
+    expect((await pageOf()).active_turn?.turn_id,
+      'the dropped turn is not reported as running').toBe(turnId)
+
+    const stopped = await page.request.post(`/capi/assist/turns/${turnId}/stop`, { headers: auth })
+    expect(stopped.status()).toBe(202)
+    await expect.poll(async () => (await pageOf()).active_turn, { timeout: 30_000 }).toBeNull()
+
+    // Read back from the first event: numbered, and ending as it was told to.
+    const events = await page.request.get(`/capi/assist/turns/${turnId}/events?after=0`,
+      { headers: auth })
+    expect(events.ok()).toBeTruthy()
+    const blocks = (await events.text()).split('\n\n').filter((b) => b.startsWith('event: '))
+    const ids = blocks.map((b) => Number(b.match(/\nid: (\d+)/)?.[1]))
+    expect(ids, 'events are not numbered 1..n').toEqual(ids.map((_, i) => i + 1))
+    expect(blocks.map((b) => b.split('\n')[0]).slice(-2)).toEqual(['event: stopped', 'event: done'])
+    // Someone else's turn is not there for them; ours is not for a visitor.
+    const anon = await page.request.get(`/capi/assist/turns/${turnId}/events`,
+      { headers: { Authorization: '' } })
+    expect([401, 403]).toContain(anon.status())
+
+    // The question of the stopped turn was kept, with the earlier answer.
+    const messages = (await pageOf()).messages || []
+    expect(messages.filter((m) => m.role === 'user').length).toBeGreaterThanOrEqual(2)
+    expect(messages.some((m) => m.role === 'assistant' && m.content.includes('MOCK-SLOW-DONE')))
+      .toBeTruthy()
+
+    if (story) {
+      await page.request.delete(`/capi/stories/${story}`, { headers: auth }).catch(() => {})
+    }
+  })
+
   test('ASSIST-25: full assistant→edit→save→reload round-trip', async ({ page }) => {
     test.setTimeout(300_000)
     await uiLogin(page)

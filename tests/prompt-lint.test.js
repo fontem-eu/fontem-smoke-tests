@@ -36,8 +36,8 @@ const SPECS = readdirSync(HERE).filter((f) => f.endsWith('.spec.js'))
 // mock_llm.SCRIPTS
 const SCRIPTS = new Set([
   'ask-research', 'ask-anonymous', 'ask-sandbox', 'ask-check', 'ask-revise',
-  'ask-revise-again', 'toolchain', 'marathon', 'echo', 'edit', 'studio',
-  'studio-bad', 'studio-write',
+  'ask-revise-again', 'toolchain', 'marathon', 'slow', 'echo', 'edit',
+  'newstory', 'charts', 'chart-cards', 'studio', 'studio-bad', 'studio-write',
 ])
 
 /** What reaches the model or the API: the source with its commentary removed. */
