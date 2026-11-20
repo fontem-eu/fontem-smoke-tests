@@ -2356,7 +2356,7 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
   // CALLED a tool rather than narrating that it had. ASSIST-21 makes it
   // again, on the scripted model, which calls the tool every time.
 
-  test('ASSIST-BYPASS: accept-all toggle auto-applies proposed edits', async ({ page }) => {
+  test('ASSIST-BYPASS: with accept-all on, edits land without a prompt', async ({ page }) => {
     // Regression for the prod ask: the assistant had no equivalent of
     // Claude Code's "bypass permissions" mode — every proposed edit
     // came back with an Apply/Dismiss prompt and broke flow on multi-
@@ -2393,23 +2393,30 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     )
     expect(persisted).toBe('1')
 
-    // The edit script reads the draft and proposes a whole-body rewrite.
-    // With bypass on, the panel applies it itself: no Apply button is
-    // rendered, and the "Applied automatically" badge shows instead.
+    // The edit script reads the draft and rewrites it whole. With accept-all
+    // on, the server saves the rewrite to the draft itself and the editor
+    // reloads it (since 2026-11-20); before that the panel applied a card
+    // without asking. Either way the user is never prompted, the rewrite is
+    // in the editor, and it is SAVED -- which the reload at the end checks.
     await sendAssistMessage(page, 'E2E-SCENARIO: edit rewrite this draft.')
 
-    // The Applied-automatically badge proves the bypass path ran.
+    // What says it happened: the saved note on the tool call, or the
+    // auto-applied card's badge.
     await expect(
-      page.locator('[data-testid="proposal-applied"]').last(),
-    ).toContainText(/Applied automatically/i, { timeout: 30_000 })
-    // And the manual Apply button must NOT exist for that proposal,
-    // i.e. the user was never prompted.
+      page.locator('[data-testid="tool-saved"], [data-testid="proposal-applied"]').last(),
+    ).toBeVisible({ timeout: 30_000 })
+    // And the manual Apply button must NOT exist, i.e. the user was never
+    // prompted.
     const proposalApplyButtons = page.locator('[data-testid="proposal-apply"]')
     expect(await proposalApplyButtons.count()).toBe(0)
     // Applied, not just badged.
     const editor = page.locator('.tiptap-editor .tiptap')
     await expect(editor).toContainText('MOCK-REWRITE', { timeout: 10_000 })
     await expect(editor).not.toContainText(draft)
+    // Saved, not just shown: a fresh load of the story still has it.
+    await page.reload()
+    await expect(page.locator('.tiptap-editor .tiptap')).toContainText('MOCK-REWRITE',
+      { timeout: 15_000 })
 
     // Tidy up: turn the toggle back off so the rest of the suite
     // and any subsequent runs against this report start in the
@@ -2420,6 +2427,45 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
       () => localStorage.getItem('fontem-assist-bypass-permissions'),
     )
     expect(cleared).toBeNull()
+  })
+
+  test('ASSIST-NEWSTORY: a story is written from a page with no story open', async ({ page }) => {
+    // The owner, 2026-11-19: "it should be able to create/edit/read any
+    // story as long as it exists". The assistant could only touch the story
+    // open in the editor, and could not make one. The newstory script
+    // creates a story, writes it by the id create_story returned, reads it
+    // back -- all from the home page -- and answers with the id. Every step
+    // runs for real against the deployed community API.
+    test.setTimeout(300_000)
+    await uiLogin(page)
+    await onTheScriptedModel(page)
+    await page.goto('/')
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+
+    const title = `NEWSTORY-${RUN_ID}`
+    const reply = await sendAssistMessage(page,
+      `E2E-SCENARIO: newstory ${title} write a story about it.`)
+    expect(reply, `the story was not written: "${reply.slice(0, 300)}"`).toContain('MOCK-OK')
+    const id = reply.match(/wrote story ([0-9a-f-]{36})/)?.[1]
+    expect(id, `no story id in "${reply.slice(0, 300)}"`).toBeTruthy()
+    // Saved, not proposed: no card, and a link to where it went.
+    expect(await page.locator('[data-testid="proposal-apply"]').count()).toBe(0)
+    await expect(page.locator('[data-testid="tool-saved-open"]').last())
+      .toHaveAttribute('href', `/stories/${id}/edit`)
+
+    const headers = { Authorization: `Bearer ${await freshAccessToken(page)}` }
+    try {
+      const story = await page.request.get(`/capi/data-stories/${id}`, { headers })
+      expect(story.ok(), `story fetch failed: ${story.status()}`).toBeTruthy()
+      const body = await story.json()
+      expect(body.title).toBe(title)
+      // A new story is private until its author says otherwise.
+      expect(body.visibility).toBe('private')
+      expect(JSON.stringify(body.draft_doc || body.content_doc)).toContain('MOCK-NEWSTORY')
+    } finally {
+      await page.request.delete(`/capi/data-stories/${id}`, { headers })
+    }
   })
 
   test('ASSIST-21: Assistant uses MCP tools via UI', async ({ page }) => {
