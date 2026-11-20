@@ -2570,9 +2570,16 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
 
       // The body first, then the three charts, applied the way both
       // incidents were: one after another, without waiting for the saves.
+      //
+      // The buttons themselves, not `apply.all()`: that returns nth(i)
+      // locators, and each Apply that disappears shifts the rest up -- the
+      // second click hit the third card and the third waited the whole test
+      // timeout for a button that no longer existed (promote 29779).
       const apply = page.locator('[data-testid="proposal-apply"]')
       await expect(apply).toHaveCount(4, { timeout: 30_000 })
-      for (const button of await apply.all()) await button.click()
+      const buttons = await apply.elementHandles()
+      expect(buttons).toHaveLength(4)
+      for (const button of buttons) await button.click()
       await expect(page.locator('[data-testid="proposal-applied"]')).toHaveCount(4, { timeout: 30_000 })
 
       // Every chart saved, where its placeholder was.
