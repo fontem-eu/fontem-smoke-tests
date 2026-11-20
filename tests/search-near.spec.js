@@ -44,18 +44,22 @@ test.describe('Search near the reader', () => {
     const bad = await getHonouringRateLimit(request, '/api/search/results?q=hospital&near=lisbon')
     expect(bad.status()).toBe(422)
 
-    // Warm the shared search database first, as SEARCH-RANK-02 does: its
-    // first read of a word can take the 5 s timeout (2026-11-20: two 504s,
-    // then 3.3 s, then quick).
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const warm = await getHonouringRateLimit(request, '/api/search/results?q=hospital&limit=50')
-      if (warm.status() === 200) break
-    }
+    // What this test holds is the ranking, not the time: a cold read of the
+    // shared search database can take the 5 s statement timeout (a 504) and
+    // the next one is quick (testing, 2026-11-20: 504 in 5.1 s, then 2.2 s,
+    // then 0.1-0.2 s for every near). Warming once was not enough: promote
+    // 29707 and attest 29717 each lost a first attempt to it, with the
+    // shared index job writing into the same 2 GiB Postgres. SEARCH-RANK-02
+    // holds the latency.
     // On testing, 2026-11-20: Portuguese results in the top 50 were 2 with
     // no region, 13 near PT; German ones 0 near PT, 6 near DE.
     const search = async (near) => {
-      const res = await getHonouringRateLimit(request,
-        `/api/search/results?q=hospital&limit=50${near ? `&near=${near}` : ''}`)
+      const url = `/api/search/results?q=hospital&limit=50${near ? `&near=${near}` : ''}`
+      let res
+      for (let attempt = 0; attempt < 5; attempt++) {
+        res = await getHonouringRateLimit(request, url)
+        if (res.status() !== 504) break
+      }
       expect(res.status(), await res.text()).toBe(200)
       return res.json()
     }
