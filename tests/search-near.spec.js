@@ -1,0 +1,115 @@
+/**
+ * Search near the reader (fontem-api #663, fontem-web #810), end to end:
+ *
+ *   SEARCH-NEAR-01 — /api/geo/client-region answers the reader's NUTS 3
+ *                    region next to the country, and is uncacheable: a
+ *                    cached estimate would be someone else's.
+ *   SEARCH-NEAR-02 — /api/search/results takes the reader's region as
+ *                    near= (a malformed one is a 422), and it moves that
+ *                    region's results up without leaving anything out.
+ *   SEARCH-NEAR-03 — (to come) legal acts and Wikidata items are found,
+ *                    once etl-search-graph-index has filled the shared
+ *                    search store testing and staging read.
+ *   SEARCH-NEAR-04 — the results page says which region it ranks by, lets
+ *                    the reader pick another (sent as near=, remembered on
+ *                    reload) and turn it off.
+ *   SEARCH-NEAR-05 — the privacy policy explains it, where the page links.
+ */
+import { test, expect } from './baseTest.js'
+import { getHonouringRateLimit } from './rateLimit.js'
+
+const searchRequest = (page, wanted) => page.waitForRequest(
+  (r) => r.url().includes('/api/search/results?') && wanted(new URL(r.url()).searchParams),
+  { timeout: 20_000 },
+)
+
+test.describe('Search near the reader', () => {
+  test('SEARCH-NEAR-01: the region estimate has its fields and is never cached', async ({ request }) => {
+    const res = await getHonouringRateLimit(request, '/api/geo/client-region?lang=en')
+    expect(res.status()).toBe(200)
+    expect(res.headers()['cache-control']).toContain('no-store')
+    const body = await res.json()
+    for (const key of ['country_alpha3', 'nuts0', 'nuts3', 'nuts3_name']) {
+      expect(body, JSON.stringify(body)).toHaveProperty(key)
+    }
+    // The runner's address is usually inside the cluster, with no region;
+    // where there is one it is a NUTS 3 code with a name.
+    if (body.nuts3 !== null) {
+      expect(body.nuts3).toMatch(/^[A-Z]{2}[A-Z0-9]{3}$/)
+      expect(body.nuts3_name).toBeTruthy()
+    }
+  })
+
+  test('SEARCH-NEAR-02: near= moves a region\'s results up and leaves nothing out', async ({ request }) => {
+    const bad = await getHonouringRateLimit(request, '/api/search/results?q=hospital&near=lisbon')
+    expect(bad.status()).toBe(422)
+
+    // Warm the shared search database first, as SEARCH-RANK-02 does: its
+    // first read of a word can take the 5 s timeout (2026-11-20: two 504s,
+    // then 3.3 s, then quick).
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const warm = await getHonouringRateLimit(request, '/api/search/results?q=hospital&limit=50')
+      if (warm.status() === 200) break
+    }
+    // On testing, 2026-11-20: Portuguese results in the top 50 were 2 with
+    // no region, 13 near PT; German ones 0 near PT, 6 near DE.
+    const search = async (near) => {
+      const res = await getHonouringRateLimit(request,
+        `/api/search/results?q=hospital&limit=50${near ? `&near=${near}` : ''}`)
+      expect(res.status(), await res.text()).toBe(200)
+      return res.json()
+    }
+    const plain = await search(null)
+    const portugal = await search('PT')
+    const germany = await search('DE')
+    const share = (body, country) => body.results.filter((r) => r.country === country).length
+    // Ranking, not filtering: the same matches are counted either way.
+    expect(portugal.counts).toEqual(plain.counts)
+    expect(share(portugal, 'PRT'), 'near=PT puts Portuguese results in the top 50')
+      .toBeGreaterThan(share(germany, 'PRT'))
+    expect(share(germany, 'DEU'), 'near=DE puts German results in the top 50')
+      .toBeGreaterThan(share(portugal, 'DEU'))
+  })
+
+  test('SEARCH-NEAR-04: the page names the region, takes another, and turns it off', async ({ page }) => {
+    await page.goto('/search?q=hospital')
+    const near = page.getByTestId('search-near')
+    await expect(near).toBeVisible({ timeout: 15_000 })
+
+    // With an estimate the reader changes it; without one (the usual case
+    // for a runner inside the cluster) the page offers to pick one.
+    const change = near.getByTestId('near-change')
+    await (await change.isVisible() ? change : near.getByTestId('near-choose')).click()
+    const picked = searchRequest(page, (p) => p.get('near') === 'PT')
+    await page.getByTestId('near-picker').getByTestId('nuts-l0').selectOption('PT')
+    await picked
+    await expect(near.getByTestId('near-region')).toContainText('Portugal')
+    // Not in the address: a shared link ranks for whoever opens it.
+    expect(new URL(page.url()).searchParams.has('near')).toBe(false)
+
+    // Remembered in this browser.
+    const again = searchRequest(page, (p) => p.get('near') === 'PT')
+    await page.reload()
+    await again
+    await expect(near.getByTestId('near-region')).toContainText('Portugal')
+
+    // Turned off: searches go out without a region, also after a reload.
+    const off = searchRequest(page, (p) => !p.has('near'))
+    await near.getByTestId('near-off').click()
+    await off
+    await expect(near.getByTestId('near-estimate')).toBeVisible()
+    const stillOff = searchRequest(page, (p) => !p.has('near'))
+    await page.reload()
+    await stillOff
+    await expect(near.getByTestId('near-region')).toHaveCount(0)
+  })
+
+  test('SEARCH-NEAR-05: the privacy policy explains the estimate', async ({ page }) => {
+    await page.goto('/search?q=hospital')
+    const how = page.getByTestId('search-near').locator('a[href="/privacy#location"]')
+    await expect(how).toBeVisible({ timeout: 15_000 })
+    await how.click()
+    await expect(page.locator('h2#location')).toBeVisible()
+    await expect(page.locator('h2#location + p')).toContainText('IP address')
+  })
+})
