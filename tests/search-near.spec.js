@@ -1,5 +1,6 @@
 /**
- * Search near the reader (fontem-api #663, fontem-web #810), end to end:
+ * Search near the reader, and the kinds search finds since November 2026
+ * (fontem-api #663 and #664, fontem-web #810), end to end:
  *
  *   SEARCH-NEAR-01 — /api/geo/client-region answers the reader's NUTS 3
  *                    region next to the country, and is uncacheable: a
@@ -7,9 +8,9 @@
  *   SEARCH-NEAR-02 — /api/search/results takes the reader's region as
  *                    near= (a malformed one is a 422), and it moves that
  *                    region's results up without leaving anything out.
- *   SEARCH-NEAR-03 — (to come) legal acts and Wikidata items are found,
- *                    once etl-search-graph-index has filled the shared
- *                    search store testing and staging read.
+ *   SEARCH-NEAR-03 — legal acts and Wikidata items are found
+ *                    (etl-search-graph-index; testing and staging share
+ *                    its rows, written weekly before the rank job).
  *   SEARCH-NEAR-04 — the results page says which region it ranks by, lets
  *                    the reader pick another (sent as near=, remembered on
  *                    reload) and turn it off.
@@ -73,6 +74,34 @@ test.describe('Search near the reader', () => {
       .toBeGreaterThan(share(germany, 'PRT'))
     expect(share(germany, 'DEU'), 'near=DE puts German results in the top 50')
       .toBeGreaterThan(share(portugal, 'DEU'))
+  })
+
+  test('SEARCH-NEAR-03: legal acts and Wikidata items are found', async ({ request }) => {
+    // A cold read of the shared search database can take the 5 s timeout;
+    // the next is quick (see SEARCH-NEAR-02).
+    const found = async (query) => {
+      let res
+      for (let attempt = 0; attempt < 5; attempt++) {
+        res = await getHonouringRateLimit(request, `/api/search/results?${query}&limit=5`)
+        if (res.status() !== 504) break
+      }
+      expect(res.status(), await res.text()).toBe(200)
+      const body = await res.json()
+      expect(body.results.length, `nothing for ${query}: has etl-search-graph-index run here?`)
+        .toBeGreaterThan(0)
+      return body.results
+    }
+    for (const r of await found('q=regulation&types=legislation')) {
+      expect(r.type).toBe('legislation')
+      expect(r.meta.eurlex_url).toMatch(/^https:\/\/eur-lex\.europa\.eu\//)
+      expect(r.context).toMatch(/^CELEX /)
+    }
+    // An item's card names what it describes: the page it opens.
+    for (const r of await found('q=bank&types=wikidata')) {
+      expect(r.type).toBe('wikidata')
+      expect(r.id).toMatch(/^Q\d+$/)
+      expect(Array.isArray(r.meta.links)).toBe(true)
+    }
   })
 
   test('SEARCH-NEAR-04: the page names the region, takes another, and turns it off', async ({ page }) => {
