@@ -2413,20 +2413,22 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     const editor = page.locator('.tiptap-editor .tiptap')
     await expect(editor).toContainText('MOCK-REWRITE', { timeout: 10_000 })
     await expect(editor).not.toContainText(draft)
-    // Saved, not just shown: a fresh load of the story still has it.
-    await page.reload()
-    await expect(page.locator('.tiptap-editor .tiptap')).toContainText('MOCK-REWRITE',
-      { timeout: 15_000 })
 
     // Tidy up: turn the toggle back off so the rest of the suite
     // and any subsequent runs against this report start in the
-    // non-bypass default state.
+    // non-bypass default state. Before the reload below: a reload
+    // closes the panel, and the toggle with it.
     await toggle.uncheck()
     await expect(toggle).not.toBeChecked()
     const cleared = await page.evaluate(
       () => localStorage.getItem('fontem-assist-bypass-permissions'),
     )
     expect(cleared).toBeNull()
+
+    // Saved, not just shown: a fresh load of the story still has it.
+    await page.reload()
+    await expect(page.locator('.tiptap-editor .tiptap')).toContainText('MOCK-REWRITE',
+      { timeout: 15_000 })
   })
 
   test('ASSIST-NEWSTORY: a story is written from a page with no story open', async ({ page }) => {
