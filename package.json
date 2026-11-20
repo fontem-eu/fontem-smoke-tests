@@ -10,7 +10,7 @@
     "lint": "eslint tests/ && node --test tests/prompt-lint.test.js tests/sweep-leftovers.test.js tests/image-copies.test.js"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.65.0",
     "eslint": "^10.0.0"
   },
   "overrides": {
