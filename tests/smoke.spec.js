@@ -2470,6 +2470,124 @@ test.describe.serial('Production Smoke Tests — story lifecycle', () => {
     }
   })
 
+  // ── charts in a story: where the prose put them, all of them ────────
+  //
+  // Lost or misplaced twice: 2026-09-02 (four plot cards accepted, one chart
+  // saved) and 2026-11-19 (a body with five [[chart: ...]] placeholders, then
+  // five charts: one survived, the rest left as brackets). Unit tests in both
+  // repos pin the pieces; these two run the whole turn against the deployed
+  // services, through the scripted `charts` and `chart-cards` scenarios
+  // (fontem-community-api mock_llm), which build three real Studio plots
+  // named MOCK chart A/B/C.
+  const CHART_NAMES = ['MOCK chart A', 'MOCK chart B', 'MOCK chart C']
+  // A placeholder per chart, each followed by a paragraph naming it, so a
+  // chart in the wrong place reads as one.
+  const PLACED = ['Intro.', ...CHART_NAMES.flatMap((n) => [`chart:${n}`, `After ${n}.`])]
+
+  /** The saved draft's top-level blocks: a chart by its plot name, prose by its text. */
+  async function draftBlocks(page, story, headers) {
+    const res = await page.request.get(`/capi/data-stories/${story}`, { headers })
+    expect(res.ok(), `story fetch failed: ${res.status()}`).toBeTruthy()
+    const body = await res.json()
+    const doc = (body.draft_doc || body.content_doc || {}).tiptap || { content: [] }
+    return doc.content.map((n) => (n.type === 'widget'
+      ? `chart:${n.attrs?.title}`
+      : (n.content || []).map((t) => t.text || '').join('')))
+  }
+
+  /** The editor's top-level blocks as rendered: `chart` or the block's text. */
+  async function renderedBlocks(page) {
+    return page.locator('.tiptap-editor .tiptap').evaluate((root) => [...root.children]
+      .map((el) => (el.matches('[data-testid="widget-node"]')
+        || el.querySelector('[data-testid="widget-node"]') ? 'chart' : el.textContent.trim()))
+      .filter(Boolean))
+  }
+
+  const RENDERED = PLACED.map((b) => (b.startsWith('chart:') ? 'chart' : b))
+
+  test('ASSIST-CHARTS: charts inserted after their prose land at their placeholders', async ({ page }) => {
+    test.setTimeout(300_000)
+    await uiLogin(page)
+    await onTheScriptedModel(page)
+    await page.goto('/')
+    await page.click('[data-testid="assist-toggle"]')
+    await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+
+    // The script writes a story by id with a placeholder per chart, then
+    // inserts the three charts together, in the reverse of the story's order.
+    const reply = await sendAssistMessage(page,
+      `E2E-SCENARIO: charts CHARTS-${RUN_ID} three charts, each in its place.`)
+    expect(reply, `the scenario failed: "${reply.slice(0, 400)}"`).toContain('MOCK-OK')
+    const [, story, project] = reply.match(/story ([0-9a-f-]{36}), project ([0-9a-f-]{36})/) || []
+    expect(story && project, `no ids in "${reply.slice(0, 200)}"`).toBeTruthy()
+
+    const headers = { Authorization: `Bearer ${await freshAccessToken(page)}` }
+    try {
+      // Saved: each chart where its placeholder was, by name.
+      expect(await draftBlocks(page, story, headers)).toEqual(PLACED)
+
+      // Rendered: the editor shows them there.
+      await page.goto(`/stories/${story}/edit`)
+      await expect(page.locator('[data-testid="widget-node"]')).toHaveCount(3, { timeout: 20_000 })
+      expect(await renderedBlocks(page)).toEqual(RENDERED)
+
+      // A reader never sees a placeholder. The published text is the first
+      // save, written before the charts existed, so it still holds three.
+      await page.goto(`/stories/${story}`)
+      await expect(page.locator('.report-tiptap')).toContainText('After MOCK chart C.', { timeout: 20_000 })
+      await expect(page.locator('.report-tiptap')).not.toContainText('[[chart')
+    } finally {
+      await page.request.delete(`/capi/data-stories/${story}`, { headers })
+      await page.request.delete(`/capi/studio/projects/${project}`, { headers })
+    }
+  })
+
+  test('ASSIST-CHART-CARDS: a body and its charts applied card after card all land', async ({ page }) => {
+    test.setTimeout(300_000)
+    await uiLogin(page)
+    await onTheScriptedModel(page)
+    const headers = { Authorization: `Bearer ${await freshAccessToken(page)}` }
+    // A story of its own: the lifecycle story's draft belongs to other tests.
+    const created = await page.request.post('/capi/data-stories', {
+      headers, data: { title: `CARDS-${RUN_ID}` },
+    })
+    expect(created.ok(), `story create failed: ${created.status()}`).toBeTruthy()
+    const story = (await created.json()).id
+    let project = null
+    try {
+      await page.goto(`/stories/${story}/edit`)
+      await expect(page.locator('[data-testid="editor-body"]')).toBeVisible({ timeout: 10_000 })
+      await page.click('[data-testid="assist-toggle"]')
+      await expect(page.locator('[data-testid="assist-panel"]')).toBeVisible({ timeout: 5_000 })
+      // Cards, not saves: accept-all off.
+      const bypass = page.locator('[data-testid="assist-bypass-toggle"]')
+      if (await bypass.isChecked()) await bypass.uncheck()
+
+      const reply = await sendAssistMessage(page,
+        `E2E-SCENARIO: chart-cards CARDS-${RUN_ID} the body and its charts, as cards.`)
+      expect(reply, `the scenario failed: "${reply.slice(0, 400)}"`).toContain('MOCK-OK')
+      project = (reply.match(/project ([0-9a-f-]{36})/) || [])[1]
+
+      // The body first, then the three charts, applied the way both
+      // incidents were: one after another, without waiting for the saves.
+      const apply = page.locator('[data-testid="proposal-apply"]')
+      await expect(apply).toHaveCount(4, { timeout: 30_000 })
+      for (const button of await apply.all()) await button.click()
+      await expect(page.locator('[data-testid="proposal-applied"]')).toHaveCount(4, { timeout: 30_000 })
+
+      // Every chart saved, where its placeholder was.
+      await expect.poll(async () => (await draftBlocks(page, story, headers)).join(' | '),
+        { timeout: 30_000, message: 'the saved draft never held all three charts in place' })
+        .toBe(PLACED.join(' | '))
+      await page.reload()
+      await expect(page.locator('[data-testid="widget-node"]')).toHaveCount(3, { timeout: 20_000 })
+      expect(await renderedBlocks(page)).toEqual(RENDERED)
+    } finally {
+      await page.request.delete(`/capi/data-stories/${story}`, { headers })
+      if (project) await page.request.delete(`/capi/studio/projects/${project}`, { headers })
+    }
+  })
+
   test('ASSIST-21: Assistant uses MCP tools via UI', async ({ page }) => {
     // What the user sees of a tool-using turn, live: a bubble per call, in
     // the panel, as the stream delivers it. ASSIST-23 reads the same chain
