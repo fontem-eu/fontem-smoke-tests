@@ -52,10 +52,14 @@ test.describe('Search near the reader', () => {
     // 29707 and attest 29717 each lost a first attempt to it, with the
     // shared index job writing into the same 2 GiB Postgres. SEARCH-RANK-02
     // holds the latency.
-    // On testing, 2026-11-20: Portuguese results in the top 50 were 2 with
-    // no region, 13 near PT; German ones 0 near PT, 6 near DE.
+    // The top 20, not 50: promote 29762 still saw five 504s in a row at 50,
+    // under the gate's own load; a bigger page reads far more of the cold big
+    // table (testing: 2.1 s at 50 against 0.1 s at 20, the same second), and
+    // SEARCH-RANK-02 asks for 20 too. On testing, 2026-11-20: Portuguese
+    // results in the top 20 were 5 near PT and 0 near DE; German ones 3 near
+    // DE and 0 near PT.
     const search = async (near) => {
-      const url = `/api/search/results?q=hospital&limit=50${near ? `&near=${near}` : ''}`
+      const url = `/api/search/results?q=hospital&limit=20${near ? `&near=${near}` : ''}`
       let res
       for (let attempt = 0; attempt < 5; attempt++) {
         res = await getHonouringRateLimit(request, url)
@@ -70,9 +74,9 @@ test.describe('Search near the reader', () => {
     const share = (body, country) => body.results.filter((r) => r.country === country).length
     // Ranking, not filtering: the same matches are counted either way.
     expect(portugal.counts).toEqual(plain.counts)
-    expect(share(portugal, 'PRT'), 'near=PT puts Portuguese results in the top 50')
+    expect(share(portugal, 'PRT'), 'near=PT puts Portuguese results in the top 20')
       .toBeGreaterThan(share(germany, 'PRT'))
-    expect(share(germany, 'DEU'), 'near=DE puts German results in the top 50')
+    expect(share(germany, 'DEU'), 'near=DE puts German results in the top 20')
       .toBeGreaterThan(share(portugal, 'DEU'))
   })
 
