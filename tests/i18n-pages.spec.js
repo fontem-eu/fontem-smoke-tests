@@ -22,16 +22,20 @@
  * identifier) translate="no", or content people wrote data-i18n-content.
  * Read-only: nothing here writes.
  */
-import { test as signedIn, expect } from './baseTest.js'
-import { test as signedOut } from '@playwright/test'
+import { test, expect } from './baseTest.js'
 
 const LANG = 'de'
 // Fixed entities other specs use too (live-notifications, wikidata).
 const GRANT = 'Q7447902'
 const COMPANY = 'c18b9045-8d0b-5f43-9fc4-3dcea71fb4d7'
 const PETITION = 'ECI(2025)000005'
-// The config hands every context the shared account's cookies.
-const ANONYMOUS = { storageState: { cookies: [], origins: [] } }
+// Signed out for real: the config hands every context the shared account's
+// cookies, and baseTest injects its token unless the page carries
+// baseTest's anonymous marker from the first load on.
+const ORIGIN = new URL(process.env.BASE_URL || 'https://fontem.testing.void42.internal').origin
+const ANONYMOUS = {
+  storageState: { cookies: [], origins: [{ origin: ORIGIN, localStorage: [{ name: '__smoke_anon__', value: '1' }] }] },
+}
 
 async function auditOn(page) {
   await page.addInitScript((lang) => {
@@ -71,6 +75,11 @@ async function expectTranslated(page, path) {
   expect(findings, report(path, findings)).toEqual([])
 }
 
+/** No session: the web keeps the signed-in user under 'fontem-user'. */
+async function expectAnonymous(page) {
+  expect(await page.evaluate(() => localStorage.getItem('fontem-user')), 'this page is signed in').toBeNull()
+}
+
 /** The first link on `path` whose href starts with `prefix`. */
 async function firstLink(page, path, prefix) {
   await page.goto(path, { waitUntil: 'load' })
@@ -80,9 +89,9 @@ async function firstLink(page, path, prefix) {
   return link.getAttribute('href')
 }
 
-signedOut.describe('Platform text is translated (signed out)', () => {
-  signedOut.use(ANONYMOUS)
-  signedOut.beforeEach(async ({ page }) => auditOn(page))
+test.describe('Platform text is translated (signed out)', () => {
+  test.use(ANONYMOUS)
+  test.beforeEach(async ({ page }) => auditOn(page))
 
   const pages = [
     ['I18N-PAGES-01', '/'],
@@ -102,10 +111,13 @@ signedOut.describe('Platform text is translated (signed out)', () => {
     ['I18N-PAGES-15', '/privacy'],
   ]
   for (const [id, path] of pages) {
-    signedOut(`${id}: ${path}`, async ({ page }) => expectTranslated(page, path))
+    test(`${id}: ${path}`, async ({ page }) => {
+      await expectTranslated(page, path)
+      await expectAnonymous(page)
+    })
   }
 
-  signedOut('I18N-PAGES-16: a contract and its authority', async ({ page }) => {
+  test('I18N-PAGES-16: a contract and its authority', async ({ page }) => {
     const contract = await firstLink(page, `/company/${COMPANY}/contracts`, '/contract/')
     await expectTranslated(page, contract)
     const authority = await firstLink(page, contract, '/authority/')
@@ -113,8 +125,8 @@ signedOut.describe('Platform text is translated (signed out)', () => {
   })
 })
 
-signedIn.describe('Platform text is translated (signed in)', () => {
-  signedIn.beforeEach(async ({ page }) => auditOn(page))
+test.describe('Platform text is translated (signed in)', () => {
+  test.beforeEach(async ({ page }) => auditOn(page))
 
   const pages = [
     ['I18N-PAGES-20', '/account'],
@@ -126,10 +138,10 @@ signedIn.describe('Platform text is translated (signed in)', () => {
     ['I18N-PAGES-26', '/studio'],
   ]
   for (const [id, path] of pages) {
-    signedIn(`${id}: ${path}`, async ({ page }) => expectTranslated(page, path))
+    test(`${id}: ${path}`, async ({ page }) => expectTranslated(page, path))
   }
 
-  signedIn('I18N-PAGES-27: a published story', async ({ page }) => {
+  test('I18N-PAGES-27: a published story', async ({ page }) => {
     const story = await firstLink(page, '/stories-feed', '/stories/')
     await expectTranslated(page, story)
   })
