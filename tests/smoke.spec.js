@@ -1185,10 +1185,8 @@ test.describe('Production Smoke Tests', () => {
 
   test('PROFILE-ANALYSIS-GONE: the Analysis tab is removed from the profile UI', async ({ page }) => {
     // Regression for the chore: the Long-Term Value sub-view was
-    // removed from the user-clickable strip. /api/:ticker/gmr_data
-    // is still alive for embeds, and direct navigation to
-    // /c/<ticker>/gmr-long still mounts the panel — only the tab
-    // is gone from the UI.
+    // removed from the user-clickable strip (2026-05-31). The panel and
+    // /api/:ticker/gmr_data are gone too (2026-11-22).
     await page.goto('/c/AAPL/profile')
     await demoMark(page, 'PROFILE-ANALYSIS-GONE — open /c/AAPL/profile')
     await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 15_000 })
