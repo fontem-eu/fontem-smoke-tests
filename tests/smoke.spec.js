@@ -1116,6 +1116,28 @@ test.describe('Production Smoke Tests', () => {
     await demoMark(page, 'UUID never appears in the visible body text ✓', 2000)
   })
 
+  test('PRICE-LISTINGS: a company\'s listings come home first, one per venue, and the page opens on the home one', async ({ request }) => {
+    // fontem-api #691: /api/<gmr_id>/listings names every listing of a
+    // company that Yahoo quotes, one per trading venue, the home listing
+    // first; the company page's price opens on it. Mota-Engil is a PSI-20
+    // share at home on Euronext Lisbon. A venue-mapping regression moves
+    // the home abroad (Budapest, in the first calibration), names two
+    // homes, or repeats a symbol.
+    const MOTA = '9d2d9b38-844e-57dc-b350-30241dab71d0' // gitleaks:allow — public gmr_id (Mota-Engil SGPS)
+    const res = await request.get(`/api/${MOTA}/listings`, { timeout: 15_000 })
+    expect(res.status()).toBe(200)
+    const { listings } = await res.json()
+    expect(listings[0]).toMatchObject({ symbol: 'EGL.LS', mic: 'XLIS', home: true })
+    expect(listings.filter((l) => l.home)).toHaveLength(1)
+    const symbols = listings.map((l) => l.symbol)
+    expect(new Set(symbols).size, `symbols repeat: ${symbols}`).toBe(symbols.length)
+    expect(listings[0].last_close, 'the home listing has a price on file').toBeGreaterThan(0)
+
+    const prices = await request.get(`/api/${MOTA}/prices?period=1m`, { timeout: 15_000 })
+    expect(prices.status()).toBe(200)
+    expect((await prices.json()).ticker).toBe('EGL.LS')
+  })
+
   test('PROFILE-FIN-HIDDEN: financials tab is HIDDEN entirely on an authority profile', async ({ page }) => {
     // Batch-5 item 2: the user reported greyed-out Financials + Analysis
     // tabs on an authority profile are dead UI. PR fontem-web #151
