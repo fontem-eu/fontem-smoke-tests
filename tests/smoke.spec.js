@@ -1103,9 +1103,11 @@ test.describe('Production Smoke Tests', () => {
       .toHaveText(/Siemens|Entity profile/, { timeout: 15_000 })
     await demoMark(page, 'Header shows the company name, not the UUID ✓', 2000)
 
-    // The summary-ticker pill (inside SummaryPanel) renders only for
-    // human-readable tickers — for a UUID symbol it should not exist.
-    await expect(page.locator('[data-testid="summary-ticker"]')).toHaveCount(0)
+    // The summary-ticker pill (inside SummaryPanel) shows a listing's
+    // symbol (since fontem-web #841 a company asked by gmr_id opens on its
+    // home listing) or nothing; never the UUID.
+    const pills = await page.locator('[data-testid="summary-ticker"]').allInnerTexts()
+    expect(pills.filter((t) => t.includes(UUID))).toEqual([])
 
     // Belt-and-braces: the UUID must not appear anywhere in the
     // page's visible body text.
