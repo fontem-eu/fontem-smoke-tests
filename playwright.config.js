@@ -53,7 +53,7 @@ export default defineConfig({
       // there goes through request.get(), which is raw HTML with no
       // JavaScript executed: exactly what GPTBot, ClaudeBot,
       // PerplexityBot and CCBot see.
-      testMatch: /(assist-conversations|atlas-widget|smoke|auth-helper|consolidator|i18n|i18n-pages|pocket-story|investigations|investigation-stories|investigation-viz|permissions-matrix|dossiers|data-studio|data-studio-ai|articles|translations|seo|briefings|wikidata|discussions|password-reset|search-ranks|search-near|live-notifications|onboarding|ask|country-finance|ai-activity|authority-twin)\.spec\.js$/,
+      testMatch: /(assist-conversations|atlas-widget|smoke|auth-helper|consolidator|i18n|i18n-pages|pocket-story|investigations|investigation-stories|investigation-viz|permissions-matrix|dossiers|data-studio|data-studio-ai|articles|translations|seo|briefings|wikidata|discussions|password-reset|search-ranks|search-near|live-notifications|onboarding|ask|country-finance|country-rrf-ownership|ai-activity|authority-twin)\.spec\.js$/,
       use: { ...devices['Desktop Chrome'] },
     },
     {

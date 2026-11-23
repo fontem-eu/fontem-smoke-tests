@@ -109,6 +109,10 @@ test.describe('Platform text is translated (signed out)', () => {
     ['I18N-PAGES-13', '/atlas'],
     ['I18N-PAGES-14', '/help'],
     ['I18N-PAGES-15', '/privacy'],
+    // A member state's Taxes & budget (with its Recovery Fund recipients) and
+    // Ownership tabs: Latvia has both the RRF list and its register loaded.
+    ['I18N-PAGES-28', '/country/LVA/finance'],
+    ['I18N-PAGES-29', '/country/LVA/ownership'],
   ]
   for (const [id, path] of pages) {
     test(`${id}: ${path}`, async ({ page }) => {
