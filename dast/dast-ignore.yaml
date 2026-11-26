@@ -234,7 +234,12 @@ ignore:
     # Sized at roughly 2x so ordinary route growth does not re-fire it,
     # while a class change — this alert appearing on a new host, or the
     # count exploding — still does.
-    max_instances: 120
+    # Re-triaged 2026-11-26: the 2026-11-25 02:31 scan counted 123, the
+    # same alert on the same reviewed header, on routes the suite now
+    # reaches (new this run: /ai-usage, /answers, /my-reports, /sources, a
+    # petition page). Route growth, not a new finding; 2x again. The host
+    # scope above, not the count, is what stops it hiding a change.
+    max_instances: 250
 
   - alert: "CSP: Notices"
     url_regex: "^https://fontem\\.(dast|testing|staging)\\.void42\\.internal"
@@ -248,11 +253,13 @@ ignore:
       header as evidence and an empty otherinfo. It is the same header
       being counted twice, once per sub-rule.
     added: 2026-09-01
-    max_instances: 120
+    # Re-triaged 2026-11-26 with the entry above (123 on the 2026-11-25
+    # scan, route growth); kept equal to it.
+    max_instances: 250
 
   # ── Money totals in API JSON ─────────────────────────────────────────
   - alert: Timestamp Disclosure - Unix
-    url_regex: "/api/(data-quality/contracts/(currency-quality|value-timeline)|(authorities|companies)/[^/]+/contracts|graph/[^/]+)(\\?.*)?$"
+    url_regex: "/api/(data-quality/contracts/(currency-quality|value-timeline)|(authorities|companies)/[^/]+/contracts|graph/[^/]+|countries/[^/]+/rrf-recipients)(\\?.*)?$"
     reason: >-
       Ten-digit integer parts of EUR amounts in contract data, read as
       Unix timestamps by a regex. The data tier now holds billion-euro
@@ -272,6 +279,10 @@ ignore:
       still fails the gate. 2026-09-17: companies/{id}/contracts (the same
       value_eur fields per contract) added, and a query string allowed —
       authorities/{id}/contracts?… had slipped past the anchored regex.
+      2026-11-26: countries/{code}/rrf-recipients added. The 2026-11-25
+      scan flagged it once (new); read from prod the same day, its only
+      ten-digit tokens are EUR totals with a fractional part (FRA
+      total_eur 8204746003.26, public_bodies eur 2426320733.33).
       Re-triaged 2026-09-16: the 00:16 scan counted 23 matches against
       a limit of 20, all on these four URL shapes, while the TED backfill
       kept adding billion-euro contracts. Two of the shapes are per entity
@@ -280,7 +291,9 @@ ignore:
       The URL scope, not the count, is what stops this rule hiding a real
       timestamp.
     added: 2026-09-13
-    max_instances: 40
+    # 2026-11-26: 40 -> 60 with rrf-recipients in scope: one more per-entity
+    # shape (one per country page the suite visits).
+    max_instances: 60
 
   # ── Numeric constants in a minified bundle ───────────────────────────
   - alert: Timestamp Disclosure - Unix
