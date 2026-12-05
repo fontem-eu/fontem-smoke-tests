@@ -210,7 +210,11 @@ test.describe('Article translations', () => {
     // Fresh context: no auth token, no localStorage — the platform only
     // has the caller's IP. The runner egresses from a French address, so
     // the geo endpoint should answer fr and the SPA should adopt it.
-    const ctx = await browser.newContext({ ignoreHTTPSErrors: true })
+    //
+    // The IP country decides only when none of the system's languages is
+    // one of the 24 (fontem-web useLang, 2026-12-05), so this visitor's
+    // system is Japanese. A bare context is en-US: English, no lookup.
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'ja-JP' })
     const page = await ctx.newPage()
     const geo = await page.request.get('/api/geo/client-language')
     expect(geo.ok()).toBe(true)
@@ -224,6 +228,35 @@ test.describe('Article translations', () => {
     // detection is a hint, not a choice — nothing persisted
     expect(await page.evaluate(() => localStorage.getItem('gmr-lang'))).toBeNull()
     expect(await page.evaluate(() => sessionStorage.getItem('gmr-geo-lang'))).toBe(hint.lang)
+    await ctx.close()
+  })
+
+  test('TRANS-06: a system language beats the IP country', async ({ browser }) => {
+    // The reader who asked for this: Portuguese, on a Portuguese phone, in
+    // France, given French. The system's language now comes before the IP
+    // country, and is not stored either: only a pick is.
+    const probe = await browser.newContext({ ignoreHTTPSErrors: true })
+    const hint = await (await probe.request.get('/api/geo/client-language')).json()
+    await probe.close()
+    const system = hint.lang === 'pt' ? 'de' : 'pt' // differ from the IP country's
+    // A visitor: signed out, or the context would inherit the suite's login.
+    const ctx = await browser.newContext({
+      ignoreHTTPSErrors: true, locale: system === 'pt' ? 'pt-PT' : 'de-DE',
+      storageState: { cookies: [], origins: [] },
+    })
+    const page = await ctx.newPage()
+    await page.goto('/')
+    // The header globe ships with this order. A site without it still
+    // lets the IP country win, and is not what this asserts.
+    await expect(page.locator('[data-testid="app-header"]')).toBeVisible({ timeout: 20_000 })
+    test.skip(await page.locator('[data-testid="header-lang"]').count() === 0,
+      'this fontem-web predates system-first language detection')
+    await expect
+      .poll(async () => page.evaluate(() => document.documentElement.lang), { timeout: 15_000 })
+      .toBe(system)
+    expect(await page.evaluate(() => localStorage.getItem('gmr-lang'))).toBeNull()
+    // No lookup was needed, so none was made.
+    expect(await page.evaluate(() => sessionStorage.getItem('gmr-geo-lang'))).toBeNull()
     await ctx.close()
   })
 
