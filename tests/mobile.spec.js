@@ -304,6 +304,51 @@ test.describe.serial('Mobile Smoke Suite', () => {
     }
   })
 
+  test('MOBILE-LANG: a visitor on a phone changes the language from the globe', async ({ browser }) => {
+    // A reader who opened the site in the wrong language did not find how
+    // to change it (2026-12-05): on a phone it sat behind the drawer's
+    // "Log in · Preferences". A visitor now has a globe, the theme switch
+    // and log in as a door icon in the bar. Signed out, first visit, with
+    // the cookie banner still up, as that reader would be.
+    const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
+    const ctx = await browser.newContext({
+      ...devices['iPhone 13'], ...proxy, ignoreHTTPSErrors: true, locale: 'fr-FR',
+      storageState: { cookies: [], origins: [] },
+    })
+    try {
+      const pg = await ctx.newPage()
+      await pg.goto('/')
+      await expect(pg.getByTestId('app-header')).toBeVisible({ timeout: 20_000 })
+      test.skip(await pg.getByTestId('header-lang').count() === 0,
+        'this fontem-web predates the visitor header buttons')
+      await expect(pg.locator('html')).toHaveAttribute('lang', 'fr')
+      for (const id of ['header-lang', 'header-theme', 'header-login']) {
+        await expect(pg.getByTestId(id)).toBeVisible()
+      }
+
+      await pg.getByTestId('header-lang').click()
+      await expect(pg.getByTestId('header-lang-menu')).toBeVisible()
+      await expect(pg.getByTestId('header-lang-fr')).toHaveAttribute('aria-checked', 'true')
+      await pg.getByTestId('header-lang-pt').click()
+      await expect(pg.locator('html')).toHaveAttribute('lang', 'pt')
+      await expect(pg.getByTestId('header-lang-menu')).toHaveCount(0)
+      expect(await pg.evaluate(() => localStorage.getItem('gmr-lang'))).toBe('pt')
+      await expect(pg.getByTestId('header-login')).toHaveAttribute('aria-label', 'Iniciar sessão / Registar')
+
+      const dark = () => pg.evaluate(() => document.documentElement.classList.contains('dark'))
+      const before = await dark()
+      await pg.getByTestId('header-theme').click()
+      await expect.poll(dark).toBe(!before)
+
+      // Both survive a reload: they were picks, not detections.
+      await pg.reload()
+      await expect(pg.locator('html')).toHaveAttribute('lang', 'pt')
+      await expect.poll(dark).toBe(!before)
+    } finally {
+      await ctx.close()
+    }
+  })
+
   test('MOBILE-CLEANUP: delete the test story', async ({ page }) => {
     if (!storyId) test.skip()
     await page.goto('/my-stories')
