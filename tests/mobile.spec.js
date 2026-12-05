@@ -295,8 +295,11 @@ test.describe.serial('Mobile Smoke Suite', () => {
       await expect(pop.locator('.driver-popover-progress-text')).toHaveText('1 of 4')
       for (let i = 0; i < 3; i += 1) await pop.locator('.driver-popover-next-btn').click()
       await expect(pop.locator('.driver-popover-title')).toHaveText('Everything else')
-      // The last step points at the menu button, not into the closed drawer.
-      await expect(pg.getByTestId('nav-toggle')).toHaveClass(/driver-active-element/)
+      // The last step points at the menu button, not into the closed drawer:
+      // the bottom bar's More since 2026-12-05, the logo before it.
+      const more = pg.getByTestId('tab-more')
+      const menuButton = (await more.count()) ? more : pg.getByTestId('nav-toggle')
+      await expect(menuButton).toHaveClass(/driver-active-element/)
       await pop.locator('.driver-popover-next-btn').click()
       await expect(pop).toHaveCount(0)
     } finally {

@@ -12,6 +12,7 @@
  * Run: BASE_URL=https://fontem.testing.void42.internal npx playwright test
  */
 import { test, expect } from './baseTest.js'
+import { devices } from '@playwright/test'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -203,18 +204,84 @@ test.describe('Production Smoke Tests', () => {
     // it with structured answers (fontem-web #731), right after Feed; the
     // check holds with or without it, so it passes on either side of a
     // rollout like the rest of this test.
+    //
+    // Since 2026-12-05 (fontem-web, the menu in three groups) Spending is
+    // back, and the reading section ends at Petitions: Spending, Countries
+    // and Atlas follow as the next group. Either layout passes.
     const feedIdx = navHrefs.indexOf('/')
     const answersIdx = navHrefs.indexOf('/answers')
     const petIdx = navHrefs.indexOf('/petitions')
+    const spendIdx = navHrefs.indexOf('/spending')
     const mapIdx = navHrefs.indexOf('/map')
     if (answersIdx !== -1) expect(answersIdx).toBe(feedIdx + 1)
     expect(petIdx).toBe((answersIdx === -1 ? feedIdx : answersIdx) + 1)
-    expect(mapIdx).toBe(petIdx + 1)
-    await demoMark(page, 'Feed → Answers → Petitions → Atlas ✓', 1500)
+    if (spendIdx === -1) {
+      expect(mapIdx).toBe(petIdx + 1)
+    } else {
+      expect(spendIdx).toBe(petIdx + 1)
+      expect(navHrefs.indexOf('/countries')).toBe(spendIdx + 1)
+      expect(mapIdx).toBe(spendIdx + 2)
+    }
+    await demoMark(page, 'Home → Answers → Petitions, then the places to look ✓', 1500)
 
     await dashboards.click()
     await page.waitForURL('**/data-quality', { timeout: 10_000 })
     await demoMark(page, 'Dashboards opens the Data Quality hub ✓', 2500)
+  })
+
+  // A phone's menu (fontem-web, 2026-12-05): the menu sat behind the logo
+  // with nothing to say so, and the assistant's floating button covered
+  // the text of every page. A bottom bar now holds Home, Spending,
+  // Countries, Ask and More. Its own context: the gate runs the chromium
+  // project only, at desktop width, and a visitor has no saved login.
+  test('TAB-BAR-01: on a phone the bottom bar opens the assistant, the menu and the sections', async ({ browser }) => {
+    const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
+    const ctx = await browser.newContext({
+      ...devices['iPhone 13'], ...proxy, ignoreHTTPSErrors: true, locale: 'en-GB',
+      storageState: { cookies: [], origins: [] },
+    })
+    try {
+      const pg = await ctx.newPage()
+      await pg.goto('/')
+      await expect(pg.getByTestId('app-header')).toBeVisible({ timeout: 20_000 })
+      test.skip(await pg.getByTestId('tab-bar').count() === 0, 'this fontem-web predates the bottom bar')
+      const decline = pg.getByTestId('cookie-consent-decline')
+      if (await decline.isVisible().catch(() => false)) await decline.click()
+
+      const bar = pg.getByTestId('tab-bar')
+      await expect(bar).toBeVisible()
+      // The assistant is a tab here, not a button over the page.
+      await expect(pg.getByTestId('assist-toggle')).toBeHidden()
+      await expect(pg.getByTestId('tab-home')).toHaveAttribute('aria-current', 'page')
+
+      await pg.getByTestId('tab-ask').click()
+      await expect(pg.getByTestId('assist-panel')).toBeVisible()
+      await pg.getByTestId('assist-close').click()
+      await expect(pg.getByTestId('assist-panel')).toHaveCount(0)
+
+      // More opens the drawer with everything else in it, and closes it.
+      await pg.getByTestId('tab-more').click()
+      await expect(pg.getByTestId('tab-more')).toHaveAttribute('aria-expanded', 'true')
+      await expect(pg.getByTestId('nav-catalogue')).toBeInViewport()
+      await pg.getByTestId('tab-more').click()
+      await expect(pg.getByTestId('nav-catalogue')).not.toBeInViewport()
+
+      await pg.getByTestId('tab-countries').click()
+      await pg.waitForURL('**/countries', { timeout: 10_000 })
+      await expect(pg.getByTestId('tab-countries')).toHaveAttribute('aria-current', 'page')
+
+      // Nothing ends under the bar: scrolled to the bottom, the footer's
+      // last line is above it. Polled, because the page grows as its
+      // charts load.
+      await expect.poll(async () => {
+        await pg.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+        const footer = await pg.locator('.app-footer').boundingBox()
+        const barBox = await bar.boundingBox()
+        return Math.round(footer.y + footer.height - barBox.y)
+      }, { timeout: 15_000, message: 'pixels of the footer under the bar' }).toBeLessThanOrEqual(1)
+    } finally {
+      await ctx.close()
+    }
   })
 
   test('FEED-TAG-PERSIST: a tag filter survives entering and leaving a story', async ({ page }) => {
