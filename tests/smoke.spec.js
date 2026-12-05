@@ -234,6 +234,43 @@ test.describe('Production Smoke Tests', () => {
   // the text of every page. A bottom bar now holds Home, Spending,
   // Countries, Ask and More. Its own context: the gate runs the chromium
   // project only, at desktop width, and a visitor has no saved login.
+  // The home page's front page (fontem-web, 2026-12-05): a lead data story,
+  // Europe's biggest contracts of the week and the reader's country, above
+  // the feed, which follows as "Latest". On testing the week's contracts
+  // may be absent (its notices are dated years ahead), so the ranked parts
+  // are checked when they are there; the lead and the order always.
+  test('FRONT-01: the home page opens with a front page, the feed under it', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.getByTestId('feed')).toBeVisible({ timeout: 20_000 })
+    // The feed's own title carries this id from the same release; without
+    // it this fontem-web has no front page to check.
+    test.skip(await page.getByTestId('feed-title').count() === 0, 'this fontem-web predates the front page')
+
+    const front = page.getByTestId('front-page')
+    await expect(front).toBeVisible({ timeout: 15_000 })
+    expect(await page.getByTestId('feed').evaluate((el) => el.firstElementChild?.dataset.testid)).toBe('front-page')
+    // Under it, the feed is a section of the page: a second-level heading.
+    expect(await page.getByTestId('feed-title').evaluate((el) => el.tagName)).toBe('H2')
+
+    const lead = page.getByTestId('front-lead-link')
+    await expect(lead).toBeVisible()
+    expect(await lead.getAttribute('href')).toMatch(/^\/stories\/[^/]+$/)
+
+    for (const a of await page.locator('[data-testid^="front-biggest-link-"], [data-testid^="front-local-link-"]').all()) {
+      expect(await a.getAttribute('href')).toMatch(/^\/contract\/[^/]+$/)
+    }
+    // Its cards are its own: the feed's ids stay one of a kind on the page.
+    await expect(front.locator('[data-testid^="feed-"]')).toHaveCount(0)
+
+    await lead.click()
+    await page.waitForURL(/\/stories\/[^/]+$/, { timeout: 10_000 })
+
+    // A filtered feed is the list the reader asked for, alone.
+    await page.goto('/?show=stories')
+    await expect(page.getByTestId('feed-title')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('front-page')).toHaveCount(0)
+  })
+
   test('TAB-BAR-01: on a phone the bottom bar opens the assistant, the menu and the sections', async ({ browser }) => {
     const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
     const ctx = await browser.newContext({
