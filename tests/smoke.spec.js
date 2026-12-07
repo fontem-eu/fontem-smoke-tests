@@ -271,6 +271,66 @@ test.describe('Production Smoke Tests', () => {
     await expect(page.getByTestId('front-page')).toHaveCount(0)
   })
 
+  // The spending page (fontem-web, 2026-12-07): it opened on a search box
+  // (the header's own search hidden there) above two top-ten lists. It now
+  // opens on the last twelve months' figures (fontem-api
+  // /spending/overview): Europe's, the reader's country, and Europe by
+  // country, sector and region. The gate's browser has no country of its
+  // own, so a country is opened from its bar.
+  test('SPEND-01: the spending page opens on figures; a country opens from its bar', async ({ page }) => {
+    await page.goto('/spending')
+    await expect(page.getByTestId('public-spending')).toBeVisible({ timeout: 20_000 })
+    test.skip(await page.getByTestId('ps-europe').count() === 0, 'this fontem-web predates the spending figures')
+    await expect(page.getByTestId('ps-europe-value')).toContainText('€', { timeout: 30_000 })
+    // No search of its own: the header's is there, as on every page.
+    await expect(page.getByTestId('header-search')).toBeVisible()
+    await expect(page.getByTestId('public-spending').locator('input[type="search"]')).toHaveCount(0)
+
+    // A sector opens the feed on its CPV division.
+    const sector = page.locator('[data-testid="ps-sector"] a').first()
+    await expect(sector).toBeVisible()
+    expect(await sector.getAttribute('href')).toMatch(/^\/\?cpv=\d{2}$/)
+
+    // A country's bar opens that country in the section above.
+    const bar = page.locator('[data-testid^="ps-country-bar-"]').nth(1)
+    const code = (await bar.getAttribute('data-testid')).slice(-3)
+    await bar.click()
+    await expect(page.getByTestId('ps-country-select')).toHaveValue(code, { timeout: 15_000 })
+    await expect(page.getByTestId('ps-country-value')).toContainText('€', { timeout: 15_000 })
+    await expect(bar).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  // The countries page (fontem-web, 2026-12-07): it opened on the wealth
+  // comparison above a list of names. Each European country is now a card
+  // with its population, GDP, GDP per person, HDI and area (fontem-api
+  // /countries/indicators, from the stats store), sortable; the wealth
+  // comparison follows the lists. Where the store has no figures the
+  // cards are names, so the sort is checked when they are there.
+  test('COUNTRIES-01: countries are cards with their figures, sortable, wealth below', async ({ page }) => {
+    await page.goto('/countries')
+    await expect(page.getByTestId('countries-view')).toBeVisible({ timeout: 20_000 })
+    test.skip(await page.getByTestId('countries-sort').count() === 0, 'this fontem-web predates the country cards')
+    const germany = page.locator('[data-testid="countries-members"] [data-testid="country-card-DEU"]')
+    await expect(germany).toBeVisible({ timeout: 20_000 })
+    expect(await germany.getAttribute('href')).toBe('/country/DEU')
+
+    const population = page.getByTestId('country-card-DEU-population')
+    if (await population.waitFor({ timeout: 15_000 }).then(() => true, () => false)) {
+      await page.getByTestId('countries-sort').selectOption('population')
+      // Germany is the member state with the most people.
+      await expect(page.locator('[data-testid="countries-members"] [data-testid^="country-card-"]').first())
+        .toHaveAttribute('data-testid', 'country-card-DEU')
+      await expect(population).toHaveClass(/\bon\b/)
+    }
+
+    // The wealth comparison comes after the lists.
+    const order = await page.evaluate(() => {
+      const at = (id) => [...document.querySelectorAll('[data-testid]')].findIndex((el) => el.dataset.testid === id)
+      return { members: at('countries-members'), wealth: at('wealth-comparison') }
+    })
+    expect(order.wealth).toBeGreaterThan(order.members)
+  })
+
   test('TAB-BAR-01: on a phone the bottom bar opens the assistant, the menu and the sections', async ({ browser }) => {
     const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
     const ctx = await browser.newContext({
