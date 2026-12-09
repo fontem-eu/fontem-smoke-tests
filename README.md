@@ -15,10 +15,10 @@ a failure blocks the promotion:
 not passed e2e in testing. There is no staging since 2026-12-09: what
 passes the testing gate is released to prod automatically.
 
-There are deliberately **no CronJobs**. Both workflows render
+There are deliberately **no CronJobs**. The workflow renders
 `deployment/e2e-job.yaml` (substituting `E2E_NAMESPACE`, `E2E_ENV`,
-`E2E_BASE_URL`, `E2E_IMAGE_TAG`) and create a one-shot Job in the target
-namespace, then wait on it and fail the promotion if it does not
+`E2E_BASE_URL`, `E2E_IMAGE_TAG`) and creates a one-shot Job in the target
+namespace, then waits on it and fails the promotion if it does not
 complete. `BASE_URL` is supplied per
 environment; the default in `playwright.config.js` is the testing host,
 so a bare run cannot reach the live site by accident.
