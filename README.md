@@ -9,7 +9,7 @@ a failure blocks the promotion:
 
 | Gate | Runs against | Blocks |
 |---|---|---|
-| `gitops` **promote.yml** (automatic, on any `testing/**` bump) | `fontem.testing.void42.internal` | testing → prod (a commit to `fontem-prod-release`) + dast |
+| `gitops` **promote.yml** (automatic, on any `testing/**` bump) | `fontem.testing.void42.internal` | testing → prod (a commit to `fontem-prod-release`) |
 
 **e2e is never run against production.** Nothing reaches prod that has
 not passed e2e in testing. There is no staging since 2026-12-09: what
@@ -70,7 +70,9 @@ storageState across the suite — `/capi/auth/login` is rate-limited to
 ## Deploy
 
 CI auto-deploys the image to the testing env on every merge to main.
-Promotion to prod (and dast) is handled by the gitops workflow above.
+Promotion to prod is handled by the gitops workflow above. dast gets every
+testing deploy straight away, gate or no gate (`gitops`
+`dast-follows-testing.yml`).
 
 ## Convention
 
