@@ -9,17 +9,16 @@ a failure blocks the promotion:
 
 | Gate | Runs against | Blocks |
 |---|---|---|
-| `gitops` **promote.yml** (automatic, on any `testing/**` bump) | `fontem.testing.void42.internal` | testing → staging + dast |
-| `gitops` **promote-prod.yml** (manual dispatch) | `fontem.staging.void42.internal` | staging → prod |
+| `gitops` **promote.yml** (automatic, on any `testing/**` bump) | `fontem.testing.void42.internal` | testing → prod (a commit to `fontem-prod-release`) + dast |
 
-**e2e is never run against production.** Nothing reaches staging that
-has not passed e2e in testing, and nothing reaches prod that has not
-passed e2e in staging.
+**e2e is never run against production.** Nothing reaches prod that has
+not passed e2e in testing. There is no staging since 2026-12-09: what
+passes the testing gate is released to prod automatically.
 
-There are deliberately **no CronJobs**. Both workflows render
+There are deliberately **no CronJobs**. The workflow renders
 `deployment/e2e-job.yaml` (substituting `E2E_NAMESPACE`, `E2E_ENV`,
-`E2E_BASE_URL`, `E2E_IMAGE_TAG`) and create a one-shot Job in the target
-namespace, then wait on it and fail the promotion if it does not
+`E2E_BASE_URL`, `E2E_IMAGE_TAG`) and creates a one-shot Job in the target
+namespace, then waits on it and fails the promotion if it does not
 complete. `BASE_URL` is supplied per
 environment; the default in `playwright.config.js` is the testing host,
 so a bare run cannot reach the live site by accident.
@@ -71,7 +70,7 @@ storageState across the suite — `/capi/auth/login` is rate-limited to
 ## Deploy
 
 CI auto-deploys the image to the testing env on every merge to main.
-Promotion to staging and prod is handled by the gitops workflows above.
+Promotion to prod (and dast) is handled by the gitops workflow above.
 
 ## Convention
 
