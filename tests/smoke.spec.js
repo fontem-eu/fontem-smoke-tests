@@ -331,7 +331,7 @@ test.describe('Production Smoke Tests', () => {
     expect(order.wealth).toBeGreaterThan(order.members)
   })
 
-  test('TAB-BAR-01: on a phone the bottom bar opens the assistant, the menu and the sections', async ({ browser }) => {
+  test('TAB-BAR-01: on a phone the bottom bar opens the sections and the menu, and the header\'s bar asks', async ({ browser }) => {
     const proxy = process.env.PLAYWRIGHT_PROXY ? { proxy: { server: process.env.PLAYWRIGHT_PROXY } } : {}
     const ctx = await browser.newContext({
       ...devices['iPhone 13'], ...proxy, ignoreHTTPSErrors: true, locale: 'en-GB',
@@ -347,14 +347,30 @@ test.describe('Production Smoke Tests', () => {
 
       const bar = pg.getByTestId('tab-bar')
       await expect(bar).toBeVisible()
-      // The assistant is a tab here, not a button over the page.
+      // The assistant is not a button over the page here.
       await expect(pg.getByTestId('assist-toggle')).toBeHidden()
       await expect(pg.getByTestId('tab-home')).toHaveAttribute('aria-current', 'page')
 
-      await pg.getByTestId('tab-ask').click()
-      await expect(pg.getByTestId('assist-panel')).toBeVisible()
-      await pg.getByTestId('assist-close').click()
-      await expect(pg.getByTestId('assist-panel')).toHaveCount(0)
+      const takePart = pg.getByTestId('tab-take-part')
+      if (await takePart.count()) {
+        // fontem-web since 2026-12-09: Take part replaced Ask. The header's
+        // bar is where one asks: a row of its own, the screen's width, with
+        // an arrow to send once there is something to send.
+        await expect(pg.getByTestId('tab-ask')).toHaveCount(0)
+        const ask = pg.getByTestId('header-search')
+        expect((await ask.boundingBox()).width).toBeGreaterThan(300)
+        await ask.locator('input').fill('Who won the most contracts in Portugal?')
+        await expect(pg.getByTestId('ticker-search-ask')).toBeVisible()
+        await ask.locator('input').fill('')
+        await takePart.click()
+        await pg.waitForURL('**/petitions', { timeout: 10_000 })
+        await expect(takePart).toHaveAttribute('aria-current', 'page')
+      } else {
+        await pg.getByTestId('tab-ask').click()
+        await expect(pg.getByTestId('assist-panel')).toBeVisible()
+        await pg.getByTestId('assist-close').click()
+        await expect(pg.getByTestId('assist-panel')).toHaveCount(0)
+      }
 
       // More opens the drawer with everything else in it, and closes it.
       await pg.getByTestId('tab-more').click()
@@ -376,6 +392,8 @@ test.describe('Production Smoke Tests', () => {
         const barBox = await bar.boundingBox()
         return Math.round(footer.y + footer.height - barBox.y)
       }, { timeout: 15_000, message: 'pixels of the footer under the bar' }).toBeLessThanOrEqual(1)
+      // Scrolled to the bottom, the header's bar is still at the top.
+      await expect(pg.getByTestId('header-search')).toBeInViewport()
     } finally {
       await ctx.close()
     }
