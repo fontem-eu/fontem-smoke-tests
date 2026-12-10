@@ -1,35 +1,30 @@
 # DAST
 
-The scan runs itself, from CronJob `dast-scan` in `fontem-dast`
-(`gitops/infra/dast.yaml`). It drives the smoke suite through ZAP as a
-proxy, runs an active scan against the API, applies `dast-ignore.yaml`,
-and publishes a verdict to the `dast-latest-report` ConfigMap, together
-with the exact images it scanned.
+The scan runs itself, daily at 01:30 UTC, from CronJob `dast-scan` in
+`fontem-dast` (`gitops/infra/dast.yaml`). It drives the smoke suite through
+ZAP as a proxy, runs an active scan against the API, applies
+`dast-ignore.yaml`, and publishes a verdict to the `dast-latest-report`
+ConfigMap, with the images it scanned (`dast/scanned-images`, for
+reading; `mixed` if dast changed during the scan).
 
-**Nothing reaches prod without a passing report for it** (owner,
-2026-12-10). dast takes every testing deploy as it happens (gitops
-`dast-follows-testing.yml`); `dast-scan-trigger` (every 5 minutes,
-`scan-trigger.sh`) starts a scan whenever dast runs images, or a scanner,
-that no report covers; gitops `promote.yml` waits for a passing report
-whose `dast/scanned-images` names exactly the images it is releasing.
-A release takes about an hour longer than the e2e gate for it.
+**Every release to prod needs the latest report to have passed and to be
+under 3 days old** (owner, 2026-12-10): gitops `promote.yml` checks it
+before committing to `fontem-prod-release`, and the PR check there does
+the same for changes people make. Scans are periodic, not per release.
+dast takes every testing deploy as it happens (gitops
+`dast-follows-testing.yml`), so the daily scan sees what testing runs.
 
-What a report vouches for (`images.sh`): one `fontem/<repo>@sha256:<digest>`
-per running container of fontem-api, fontem-community-api, fontem-web and
-fontem-web-ssr, sorted, joined with `,`. If dast changed during the scan,
-`dast/scanned-images` is `mixed` and the report vouches for nothing. The
-same format is built from testing in gitops `.gitea/scripts/release-images.sh`;
-change both together.
+One scan at a time: there is one ZAP, and every scan restarts it, so a scan
+that finds another running (pods labelled `dast/role=scan`) leaves.
 
-The scheduled run (every 3 days) still keeps the report fresh for the
-PR check in `fontem-prod-release`, which gates changes people make there.
+## When releases stop
 
-## Why a release waits
-
-`kubectl -n fontem-dast logs -l dast/role=trigger --tail=20` says what the
-trigger decided last. A scan of the same images that ends twice without a
-report (starved, ZAP restarted, deadline) is not retried; promote fails on
-the same count. Read the job's log, fix the cause, then run one by hand.
+- **"verdict 'fail'"**: read the summary (below), then fix the finding or
+  re-triage it in `dast-ignore.yaml` with evidence, and run a scan.
+- **"over 72h"**: the daily scan is not finishing. `kubectl -n fontem-dast
+  get jobs | grep dast-scan`, read the last one's log (`-c scan`). A scan
+  that ends without a verdict says why in its last lines (ZAP restarted,
+  starved suite, deadline).
 
 ## Run one now
 

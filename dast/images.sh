@@ -1,17 +1,14 @@
 # shellcheck shell=bash
-# Sourced by scheduled-scan.sh and scan-trigger.sh.
+# Sourced by scheduled-scan.sh.
 #
-# What a DAST report vouches for: the images dast ran while it was scanned.
-# gitops promote.yml releases to prod only with a passing report for exactly
-# the images it is releasing (gitops .gitea/scripts/release-images.sh builds
-# the same set from testing), so this format is a contract between the two:
+# The images dast ran while it was scanned, recorded in the report
+# (dast/scanned-images) so a reader can tell what a verdict covers:
 #
 #   one "fontem/<repo>@sha256:<64 hex>" per running container of the four
 #   Deployments a prod release ships, sorted bytewise (LC_ALL=C), unique,
 #   joined with ","
 #
-# A Deployment with no running pod contributes "MISSING:<name>", which can
-# never match a release, so a broken dast vouches for nothing.
+# A Deployment with no running pod contributes "MISSING:<name>".
 
 DAST_NS="${DAST_NAMESPACE:-fontem-dast}"
 # Deployment name = image repository name for each of them.
@@ -41,8 +38,7 @@ dast_images() {
 }
 
 # The smoke-tests image this pod runs, as "fontem/fontem-smoke-tests@sha256:…":
-# the scanner a report was made with. A new scanner (dast-ignore.yaml, the
-# suite, this script) makes the old report stale.
+# the scanner a report was made with.
 scanner_image() {
     kubectl -n "$DAST_NS" get pod "${HOSTNAME:?}" \
         -o jsonpath='{range .status.containerStatuses[*]}{.imageID}{"\n"}{end}' \
