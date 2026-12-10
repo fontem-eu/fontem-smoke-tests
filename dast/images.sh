@@ -7,7 +7,8 @@
 # the same set from testing), so this format is a contract between the two:
 #
 #   one "fontem/<repo>@sha256:<64 hex>" per running container of the four
-#   Deployments a prod release ships, sorted, unique, joined with ","
+#   Deployments a prod release ships, sorted bytewise (LC_ALL=C), unique,
+#   joined with ","
 #
 # A Deployment with no running pod contributes "MISSING:<name>", which can
 # never match a release, so a broken dast vouches for nothing.
@@ -36,7 +37,7 @@ dast_images() {
                 | grep -oE "fontem/$d@sha256:[0-9a-f]{64}$" || true)"
         fi
         if [ -n "$found" ]; then echo "$found"; else echo "MISSING:$d"; fi
-    done | sort -u | paste -sd, -
+    done | LC_ALL=C sort -u | paste -sd, -
 }
 
 # The smoke-tests image this pod runs, as "fontem/fontem-smoke-tests@sha256:…":
