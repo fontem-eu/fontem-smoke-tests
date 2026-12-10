@@ -1,8 +1,9 @@
 """Prepare the Briefings feature for the e2e gate, then materialise it.
 
-Runs as an init container of the e2e Job, in the community-api image, before
-Playwright starts. It does three things, in order, and any of them failing
-fails the gate:
+Runs as an init container of the e2e Job (and of the DAST scan), in the
+community-api image, before Playwright starts. First it makes sure its own
+admin exists and the suite's fixed accounts are verified (PERSONAS). Then it
+does three things, in order, and any of them failing fails the gate:
 
 1. SEEDS A SYNTHETIC BRIEFING whose query invents its own rows.
 
@@ -173,6 +174,37 @@ async def ensure_admin(dsn: str) -> None:
         await conn.close()
 
 
+# The fixed accounts the suite signs in as (tests/*.spec.js): the smoke
+# credentials' default and the permission personas. Registering is not the
+# suite's job for these; it expects them to exist and to be able to write.
+PERSONAS = [
+    "researcher@fontem.eu",
+    "permui-contrib@example.com",
+    "permui-viewer@example.com",
+    "permui-outsider@example.com",
+]
+
+
+async def ensure_personas_verified(dsn: str) -> None:
+    """Mark the suite's own accounts' email as verified where they exist.
+
+    Writing (a discussion post, a Studio query) needs a verified email. In
+    testing these accounts were verified long ago; in dast they were made
+    before verification existed and never were, so LIVE-01 and DISC-03 failed
+    there with "email not verified" in every scan. Accounts that do not exist
+    are left alone, and verified ones keep their date.
+    """
+    conn = await asyncpg.connect(dsn)
+    try:
+        done = await conn.execute(
+            "UPDATE users SET email_verified_at = NOW() "
+            "WHERE email = ANY($1::text[]) AND email_verified_at IS NULL",
+            PERSONAS)
+    finally:
+        await conn.close()
+    print(f"personas verified: {done.split()[-1]} of {len(PERSONAS)} needed it")
+
+
 def hand_over_admin_token(token: str) -> None:
     """Leave the fixture's admin token where the suite can read it.
 
@@ -200,8 +232,9 @@ def main():
         die("JWT_SECRET and DATABASE_URL are required to seed the briefings fixture")
 
     # asyncpg wants a bare postgresql:// DSN; the app's URL names its driver.
-    asyncio.run(ensure_admin(database_url.replace("postgresql+asyncpg://",
-                                                  "postgresql://")))
+    dsn = database_url.replace("postgresql+asyncpg://", "postgresql://")
+    asyncio.run(ensure_admin(dsn))
+    asyncio.run(ensure_personas_verified(dsn))
     token = jwt.encode({"sub": SEED_ID, "email": SEED_EMAIL, "name": "e2e"},
                        secret, algorithm="HS256")
     hand_over_admin_token(token)
