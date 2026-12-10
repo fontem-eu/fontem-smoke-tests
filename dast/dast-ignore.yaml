@@ -308,6 +308,26 @@ ignore:
     # most 32 this rule and the /assets/ one suppressed together before.
     max_instances: 80
 
+  # ── The visitor's own Ask allowance reset time ───────────────────────
+  - alert: Timestamp Disclosure - Unix
+    url_regex: "/capi/ask/(allowance|stream)(\\?.*)?$"
+    reason: >-
+      A real Unix timestamp, disclosed on purpose: `reset_at`, the moment the
+      visitor's own question allowance frees up, so the page can say when
+      they may ask again. community-api src/ask/allowance.py
+      AllowanceStatus.as_dict() returns int(reset_at.timestamp()); the stream
+      carries the same allowance after each answer. It describes the caller's
+      own quota and nothing else, and is computed from their own questions.
+    evidence: >-
+      First seen 2026-12-10 13:52, when dast's suite could finally ask signed in
+      (verified personas, the e2e mailbox). All five instances carry the one
+      value 1796954487 = 2026-12-11 02:01:27 UTC, the end of the scanning
+      visitor's day window; for a visitor who has not asked, the same endpoint
+      returns "reset_at": null. Scoped to these two paths: the alert anywhere
+      else still fails the gate.
+    added: 2026-12-10
+    max_instances: 10
+
   # ── Numeric constants in a minified bundle ───────────────────────────
   - alert: Timestamp Disclosure - Unix
     url_regex: "/assets/"
