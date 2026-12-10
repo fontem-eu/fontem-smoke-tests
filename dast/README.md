@@ -1,11 +1,35 @@
 # DAST
 
-The scan runs itself: a CronJob (`dast-scan`, every 3 days) in
-`fontem-dast`, defined in `gitops/infra/dast.yaml`. It drives the smoke
-suite through ZAP as a proxy, runs an active scan against the API,
-applies `dast-ignore.yaml`, and publishes a verdict to the
-`dast-latest-report` ConfigMap. The production promotion gate reads that
-verdict — see `fontem-prod-release`.
+The scan runs itself, from CronJob `dast-scan` in `fontem-dast`
+(`gitops/infra/dast.yaml`). It drives the smoke suite through ZAP as a
+proxy, runs an active scan against the API, applies `dast-ignore.yaml`,
+and publishes a verdict to the `dast-latest-report` ConfigMap, together
+with the exact images it scanned.
+
+**Nothing reaches prod without a passing report for it** (owner,
+2026-12-10). dast takes every testing deploy as it happens (gitops
+`dast-follows-testing.yml`); `dast-scan-trigger` (every 5 minutes,
+`scan-trigger.sh`) starts a scan whenever dast runs images, or a scanner,
+that no report covers; gitops `promote.yml` waits for a passing report
+whose `dast/scanned-images` names exactly the images it is releasing.
+A release takes about an hour longer than the e2e gate for it.
+
+What a report vouches for (`images.sh`): one `fontem/<repo>@sha256:<digest>`
+per running container of fontem-api, fontem-community-api, fontem-web and
+fontem-web-ssr, sorted, joined with `,`. If dast changed during the scan,
+`dast/scanned-images` is `mixed` and the report vouches for nothing. The
+same format is built from testing in gitops `.gitea/scripts/release-images.sh`;
+change both together.
+
+The scheduled run (every 3 days) still keeps the report fresh for the
+PR check in `fontem-prod-release`, which gates changes people make there.
+
+## Why a release waits
+
+`kubectl -n fontem-dast logs -l dast/role=trigger --tail=20` says what the
+trigger decided last. A scan of the same images that ends twice without a
+report (starved, ZAP restarted, deadline) is not retried; promote fails on
+the same count. Read the job's log, fix the cause, then run one by hand.
 
 ## Run one now
 

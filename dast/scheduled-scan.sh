@@ -14,10 +14,12 @@
 # is reset with core/action/newSession at the start of every run, which
 # is what a fresh Job would have given us anyway.
 #
-# Ends by writing the verdict into a ConfigMap that the prod-release PR
-# check reads. If this script dies, that ConfigMap goes stale, and the
-# check fails on staleness — a broken scanner blocks releases instead of
-# silently passing them.
+# Ends by writing the verdict into a ConfigMap, with the exact images it
+# scanned. gitops promote.yml releases to prod only on a passing report for
+# the images it is releasing; the prod-release PR check reads the same
+# ConfigMap. If this script dies, no report names the new images, and the
+# release waits — a broken scanner blocks releases instead of silently
+# passing them. scan-trigger.sh starts a scan whenever dast changes.
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -37,7 +39,23 @@ MIN_MESSAGES="${MIN_MESSAGES:-1500}"
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
+# shellcheck source=images.sh
+. "$(dirname "$0")/images.sh"
+
 mkdir -p "$WORK"
+
+# ── One scan at a time ──────────────────────────────────────
+# There is one ZAP, and the first thing a scan does is restart it, which
+# kills any scan already using it. Scans now start on the schedule and on
+# every change of what dast runs (scan-trigger.sh), so two can meet: the
+# oldest running one carries on, any other leaves without touching ZAP.
+OLDEST=$(kubectl -n "$NS" get pods -l dast/role=scan --field-selector=status.phase=Running \
+    -o jsonpath='{range .items[*]}{.metadata.creationTimestamp} {.metadata.name}{"\n"}{end}' 2>/dev/null \
+    | sort | head -1 | cut -d' ' -f2 || true)
+if [ -n "$OLDEST" ] && [ "$OLDEST" != "${HOSTNAME:-}" ]; then
+    log "Another scan is running ($OLDEST); leaving ZAP to it"
+    exit 0
+fi
 
 # ── A fresh ZAP ──────────────────────────
 # Every scan starts one. This Deployment is long-lived and its HTTP client leaks
@@ -92,6 +110,15 @@ log "Scope limited to $TARGET (passive scanning in-scope only)"
 # than spend the job's whole deadline on pages that time out.
 curl -sk -o /dev/null --max-time 60 -x "$ZAP" "$TARGET/" \
     || { log "FATAL: ZAP cannot fetch $TARGET through its proxy"; exit 1; }
+
+# ── What this scan is a scan of ─────────────────────────────
+# The report vouches for these images and no others (images.sh). Read
+# again before publishing: if dast changed in between, the scan saw a mix
+# and vouches for nothing.
+IMAGES_START=$(dast_images)
+SCANNER=$(scanner_image || true)
+log "Scanning images: ${IMAGES_START//,/ }"
+log "Scanner: ${SCANNER:-<unknown>}"
 
 # ── Traffic: drive the smoke suite through the proxy ────────
 log "Ensuring test users exist"
@@ -209,18 +236,39 @@ VERDICT=$?
 set -e
 log "Parser verdict exit=$VERDICT"
 
+# ── Which images the verdict covers ─────────────────────────
+IMAGES_END=$(dast_images)
+if [ "$IMAGES_END" = "$IMAGES_START" ]; then
+    SCANNED="$IMAGES_START"
+else
+    SCANNED="mixed"
+    log "dast changed during the scan; this report vouches for no release"
+    log "  at the start: ${IMAGES_START//,/ }"
+    log "  at the end:   ${IMAGES_END//,/ }"
+fi
+{
+    echo
+    echo "**Scanned images:** ${SCANNED//,/, }"
+    echo
+    echo "**Scanner:** ${SCANNER:-unknown}"
+} >> "$WORK/dast-summary.md"
+
 # ── Publish ─────────────────────────────────────────────────
 # Written whether the verdict passed or failed — the gate needs to see a
 # FAIL, and a missing ConfigMap is indistinguishable from a scan that
-# never ran.
+# never ran. Data and annotations in one write, so a reader never pairs
+# this verdict with the previous scan's images.
 log "Publishing to configmap $NS/$CM"
 kubectl -n "$NS" create configmap "$CM" \
     --from-file=dast-summary.json="$WORK/dast-summary.json" \
     --from-file=dast-summary.md="$WORK/dast-summary.md" \
-    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl -n "$NS" annotate configmap "$CM" --overwrite \
+    --dry-run=client -o yaml \
+  | kubectl annotate --local -f - -o yaml \
     "dast/completed-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    "dast/verdict=$( [ "$VERDICT" -eq 0 ] && echo pass || echo fail )" >/dev/null
+    "dast/verdict=$( [ "$VERDICT" -eq 0 ] && echo pass || echo fail )" \
+    "dast/scanned-images=$SCANNED" \
+    "dast/scanner-image=${SCANNER:-unknown}" \
+  | kubectl apply -f - >/dev/null
 
 log "Done — verdict=$( [ "$VERDICT" -eq 0 ] && echo pass || echo fail )"
 # Exit non-zero on a failing verdict so the Job shows as Failed and the
