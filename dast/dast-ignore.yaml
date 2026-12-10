@@ -259,7 +259,7 @@ ignore:
 
   # ── Money totals in API JSON ─────────────────────────────────────────
   - alert: Timestamp Disclosure - Unix
-    url_regex: "/api/(data-quality/contracts/(currency-quality|value-timeline)|(authorities|companies)/[^/]+/contracts|graph/[^/]+|countries/[^/]+/rrf-recipients)(\\?.*)?$"
+    url_regex: "/api/(data-quality/contracts/(currency-quality|value-timeline)|(authorities|companies)/[^/]+/contracts|graph/[^/]+|countries/[^/]+/rrf-recipients|spending/overview|euro-tracker/recommendations)(\\?.*)?$"
     reason: >-
       Ten-digit integer parts of EUR amounts in contract data, read as
       Unix timestamps by a regex. The data tier now holds billion-euro
@@ -283,6 +283,16 @@ ignore:
       scan flagged it once (new); read from prod the same day, its only
       ten-digit tokens are EUR totals with a fractional part (FRA
       total_eur 8204746003.26, public_bodies eur 2426320733.33).
+      2026-12-10: spending/overview and euro-tracker/recommendations
+      added (the spending front page, nav round 3). The first per-release
+      scan flagged both as new; read from the dast API the same night,
+      every flagged token is a EUR amount with a fractional part:
+      overview countries[].value_eur 1901774060.68, 1568855375.9 and
+      regions.rows[].value_eur 2087098977.76, 1979048224.93,
+      1953672086.15, 1758076101.24, 1645971389.04; recommendations
+      companies[].total_value_eur 2020116713.09, 1903047788.50 and
+      authorities[].total_value_eur 1786430294.70. Four of them read as
+      2030-2036; no clock produces them.
       Re-triaged 2026-09-16: the 00:16 scan counted 23 matches against
       a limit of 20, all on these four URL shapes, while the TED backfill
       kept adding billion-euro contracts. Two of the shapes are per entity
@@ -293,7 +303,10 @@ ignore:
     added: 2026-09-13
     # 2026-11-26: 40 -> 60 with rrf-recipients in scope: one more per-entity
     # shape (one per country page the suite visits).
-    max_instances: 60
+    # 2026-12-10: 60 -> 80. The two new shapes added 17 instances on that
+    # scan (overview 7 per country variant, recommendations 3), against at
+    # most 32 this rule and the /assets/ one suppressed together before.
+    max_instances: 80
 
   # ── Numeric constants in a minified bundle ───────────────────────────
   - alert: Timestamp Disclosure - Unix
