@@ -1,6 +1,6 @@
 #!/bin/bash
 # ─────────────────────────────────────────────────────────────
-# Scheduled DAST scan — runs IN-CLUSTER, every 3 days.
+# Scheduled DAST scan — runs IN-CLUSTER, daily.
 #
 # Distinct from run-dast-scan.sh, which is the workstation entrypoint:
 # that one drives both the fontem-web e2e suite and this repo's smoke
@@ -14,12 +14,11 @@
 # is reset with core/action/newSession at the start of every run, which
 # is what a fresh Job would have given us anyway.
 #
-# Ends by writing the verdict into a ConfigMap, with the exact images it
-# scanned. gitops promote.yml releases to prod only on a passing report for
-# the images it is releasing; the prod-release PR check reads the same
-# ConfigMap. If this script dies, no report names the new images, and the
-# release waits — a broken scanner blocks releases instead of silently
-# passing them. scan-trigger.sh starts a scan whenever dast changes.
+# Ends by writing the verdict into a ConfigMap, with the images it scanned.
+# Every release to prod needs that verdict to be pass and under 3 days old
+# (gitops promote.yml, the prod-release PR check). If this script dies, the
+# report goes stale and releases stop — a broken scanner blocks releases
+# instead of silently passing them.
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -46,9 +45,9 @@ mkdir -p "$WORK"
 
 # ── One scan at a time ──────────────────────────────────────
 # There is one ZAP, and the first thing a scan does is restart it, which
-# kills any scan already using it. Scans now start on the schedule and on
-# every change of what dast runs (scan-trigger.sh), so two can meet: the
-# oldest running one carries on, any other leaves without touching ZAP.
+# kills any scan already using it. A scan started by hand can meet the
+# scheduled one: the oldest running one carries on, any other leaves
+# without touching ZAP.
 OLDEST=$(kubectl -n "$NS" get pods -l dast/role=scan --field-selector=status.phase=Running \
     -o jsonpath='{range .items[*]}{.metadata.creationTimestamp} {.metadata.name}{"\n"}{end}' 2>/dev/null \
     | sort | head -1 | cut -d' ' -f2 || true)
@@ -112,9 +111,8 @@ curl -sk -o /dev/null --max-time 60 -x "$ZAP" "$TARGET/" \
     || { log "FATAL: ZAP cannot fetch $TARGET through its proxy"; exit 1; }
 
 # ── What this scan is a scan of ─────────────────────────────
-# The report vouches for these images and no others (images.sh). Read
-# again before publishing: if dast changed in between, the scan saw a mix
-# and vouches for nothing.
+# Recorded in the report (images.sh). Read again before publishing: if
+# dast changed in between, the scan saw a mix and the report says so.
 IMAGES_START=$(dast_images)
 SCANNER=$(scanner_image || true)
 log "Scanning images: ${IMAGES_START//,/ }"
@@ -242,7 +240,7 @@ if [ "$IMAGES_END" = "$IMAGES_START" ]; then
     SCANNED="$IMAGES_START"
 else
     SCANNED="mixed"
-    log "dast changed during the scan; this report vouches for no release"
+    log "dast changed during the scan; the report records it as mixed"
     log "  at the start: ${IMAGES_START//,/ }"
     log "  at the end:   ${IMAGES_END//,/ }"
 fi
