@@ -208,17 +208,23 @@ test.describe('Production Smoke Tests', () => {
     // Since 2026-12-05 (fontem-web, the menu in three groups) Spending is
     // back, and the reading section ends at Petitions: Spending, Countries
     // and Atlas follow as the next group. Either layout passes.
+    //
+    // Since 2026-12-14 the European Parliament's debates follow the
+    // petitions and end the section; it passes with or without them.
     const feedIdx = navHrefs.indexOf('/')
     const answersIdx = navHrefs.indexOf('/answers')
     const petIdx = navHrefs.indexOf('/petitions')
+    const debatesIdx = navHrefs.indexOf('/debates')
+    const lastIdx = debatesIdx === -1 ? petIdx : debatesIdx
     const spendIdx = navHrefs.indexOf('/spending')
     const mapIdx = navHrefs.indexOf('/map')
     if (answersIdx !== -1) expect(answersIdx).toBe(feedIdx + 1)
     expect(petIdx).toBe((answersIdx === -1 ? feedIdx : answersIdx) + 1)
+    if (debatesIdx !== -1) expect(debatesIdx).toBe(petIdx + 1)
     if (spendIdx === -1) {
-      expect(mapIdx).toBe(petIdx + 1)
+      expect(mapIdx).toBe(lastIdx + 1)
     } else {
-      expect(spendIdx).toBe(petIdx + 1)
+      expect(spendIdx).toBe(lastIdx + 1)
       expect(navHrefs.indexOf('/countries')).toBe(spendIdx + 1)
       expect(mapIdx).toBe(spendIdx + 2)
     }

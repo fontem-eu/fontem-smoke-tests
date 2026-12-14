@@ -340,7 +340,7 @@ test.describe('briefing card links', () => {
   test.setTimeout(120_000)
 
   /** Entity routes a briefing item is allowed to point at. */
-  const ENTITY_PATH = /^\/(contract|company|authority|lobbyist)\/[^/]+/
+  const ENTITY_PATH = /^\/(contract|company|authority|lobbyist|debates)\/[^/]+/
 
   /**
    * Page the feed to its end.
@@ -517,6 +517,7 @@ test.describe('briefing card links', () => {
       company: ['/api/companies/', ['company_name', 'country']],
       authority: ['/api/authorities/', ['authority_name', 'country']],
       lobbyist: ['/api/lobbyists/', ['name', 'category']],
+      debates: ['/api/debates/', ['debate']],
     }
 
     // A card-link sweep resolves 100+ links back to back, which runs into the
