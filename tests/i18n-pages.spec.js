@@ -113,6 +113,7 @@ test.describe('Platform text is translated (signed out)', () => {
     // Ownership tabs: Latvia has both the RRF list and its register loaded.
     ['I18N-PAGES-28', '/country/LVA/finance'],
     ['I18N-PAGES-29', '/country/LVA/ownership'],
+    ['I18N-PAGES-30', '/debates'],
   ]
   for (const [id, path] of pages) {
     test(`${id}: ${path}`, async ({ page }) => {
@@ -126,6 +127,14 @@ test.describe('Platform text is translated (signed out)', () => {
     await expectTranslated(page, contract)
     const authority = await firstLink(page, contract, '/authority/')
     await expectTranslated(page, authority)
+  })
+
+  test('I18N-PAGES-31: a debate and someone who spoke in it', async ({ page }) => {
+    const debate = await firstLink(page, '/debates', '/debates/')
+    await expectTranslated(page, debate)
+    const politician = await firstLink(page, debate, '/politician/')
+    await expectTranslated(page, `${politician}?tab=votes`)
+    await expectTranslated(page, politician)
   })
 })
 

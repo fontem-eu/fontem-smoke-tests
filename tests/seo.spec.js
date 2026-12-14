@@ -50,6 +50,7 @@ const SPA_ROUTES = [
   '/stories/00000000-0000-0000-0000-000000000000',
   '/petitions/does-not-exist',
   '/discussions/does-not-exist',
+  '/debates/does-not-exist',
 ]
 
 const hrefsOf = (html, prefix) => [...html.matchAll(/href="([^"]+)"/g)]
