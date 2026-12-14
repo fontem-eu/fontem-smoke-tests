@@ -8,9 +8,10 @@
  *   SEARCH-NEAR-02 — /api/search/results takes the reader's region as
  *                    near= (a malformed one is a 422), and it moves that
  *                    region's results up without leaving anything out.
- *   SEARCH-NEAR-03 — legal acts and Wikidata items are found
- *                    (etl-search-graph-index; testing and staging share
- *                    its rows, written weekly before the rank job).
+ *   SEARCH-NEAR-03 — legal acts are found, and Wikidata items where the
+ *                    search lists them (etl-search-graph-index; testing and
+ *                    staging share its rows, written weekly before the rank
+ *                    job).
  *   SEARCH-NEAR-04 — the results page says which region it ranks by, lets
  *                    the reader pick another (sent as near=, remembered on
  *                    reload) and turn it off.
@@ -90,18 +91,22 @@ test.describe('Search near the reader', () => {
         if (res.status() !== 504) break
       }
       expect(res.status(), await res.text()).toBe(200)
-      const body = await res.json()
-      expect(body.results.length, `nothing for ${query}: has etl-search-graph-index run here?`)
-        .toBeGreaterThan(0)
-      return body.results
+      return res.json()
     }
-    for (const r of await found('q=regulation&types=legislation')) {
+    const acts = await found('q=regulation&types=legislation')
+    expect(acts.results.length, `no legal acts in mode ${acts.mode}`).toBeGreaterThan(0)
+    for (const r of acts.results) {
       expect(r.type).toBe('legislation')
       expect(r.meta.eurlex_url).toMatch(/^https:\/\/eur-lex\.europa\.eu\//)
       expect(r.context).toMatch(/^CELEX /)
     }
+    // Where the API asks the stores themselves (fontem-api #804) an item is a
+    // way to find its entity, not a result of its own.
+    if (acts.mode === 'stores') return
     // An item's card names what it describes: the page it opens.
-    for (const r of await found('q=bank&types=wikidata')) {
+    const items = await found('q=bank&types=wikidata')
+    expect(items.results.length, 'no items: has etl-search-graph-index run here?').toBeGreaterThan(0)
+    for (const r of items.results) {
       expect(r.type).toBe('wikidata')
       expect(r.id).toMatch(/^Q\d+$/)
       expect(Array.isArray(r.meta.links)).toBe(true)
