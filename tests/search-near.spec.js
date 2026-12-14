@@ -9,6 +9,10 @@
  *                    near= (a malformed one is a 422), and it moves that
  *                    region's results up without leaving anything out.
  *   SEARCH-NEAR-03 — legal acts are found, each with its page on EUR-Lex
+ *   SEARCH-NEAR-04 — the results page says which region it ranks by, lets
+ *                    the reader pick another (sent as near=, remembered on
+ *                    reload) and turn it off.
+ *   SEARCH-NEAR-05 — the privacy policy explains it, where the page links.
  */
 import { test, expect } from './baseTest.js'
 import { getHonouringRateLimit } from './rateLimit.js'
