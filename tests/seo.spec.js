@@ -244,6 +244,18 @@ test.describe('server-rendered pages', () => {
     expect(new URL(canonicalOf(contract)).pathname).toBe(contracts[0])
   })
 
+  test("a politician's page is readable and may be indexed", async ({ request }) => {
+    const p = await firstFromShard(request, '/sitemap-politicians.xml')
+    expect(p).toMatch(/^\/politician\/\d+$/)
+    const res = await request.get(p)
+    expect(res.headers()['x-robots-tag']).toBeUndefined()
+    const html = await res.text()
+    expect(new URL(canonicalOf(html)).pathname).toBe(p)
+    expect(metaOf(html, 'robots') || '').not.toContain('noindex')
+    expect(jsonLdTypes(html)).toContain('Person')
+    expect(visibleWords(html), 'a reader without JS must get the page, not a shell').toBeGreaterThan(60)
+  })
+
   test('search works without JavaScript and stays out of indexes', async ({ request }) => {
     // A specific name: a word as common as "gmbh" can hit the search's
     // 5 s budget on a cold cache, and the page then (rightly) lists nothing.
