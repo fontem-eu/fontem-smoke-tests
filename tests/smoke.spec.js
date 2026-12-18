@@ -211,10 +211,12 @@ test.describe('Production Smoke Tests', () => {
     //
     // Since 2026-12-14 the European Parliament's debates follow the
     // petitions and end the section; it passes with or without them.
+    // Since 2026-12-18 the Parliament as a whole (/parliament, fontem-web
+    // #1002) takes the debates' place; either passes.
     const feedIdx = navHrefs.indexOf('/')
     const answersIdx = navHrefs.indexOf('/answers')
     const petIdx = navHrefs.indexOf('/petitions')
-    const debatesIdx = navHrefs.indexOf('/debates')
+    const debatesIdx = Math.max(navHrefs.indexOf('/debates'), navHrefs.indexOf('/parliament'))
     const lastIdx = debatesIdx === -1 ? petIdx : debatesIdx
     const spendIdx = navHrefs.indexOf('/spending')
     const mapIdx = navHrefs.indexOf('/map')
