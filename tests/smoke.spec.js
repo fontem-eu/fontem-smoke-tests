@@ -156,6 +156,29 @@ async function uiLogin(page) {
 }
 
 /** Clear the preloaded session so a test can exercise the unauthenticated flow. */
+/**
+ * Search for a company and open its page. An entity has one page since
+ * fontem-web #1005 (2026-12-20): every section on it, a row of section
+ * links (`section-link-<id>`), no tab menu.
+ */
+async function openEntityFromSearch(page, query) {
+  await page.goto('/')
+  const searchInput = page.locator('input[type="search"]').first()
+  await searchInput.fill(query)
+  await expect(page.locator('.gmr-card').first()).toBeVisible({ timeout: 10_000 })
+  await page.locator('.gmr-card').first().click()
+  await expect(page.locator('[data-testid="entity-profile"]')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('[data-testid="entity-title"]')).toBeVisible({ timeout: 20_000 })
+}
+
+/** Jump to a section of an entity's page with its link in the section row. */
+async function openSection(page, id) {
+  const link = page.locator(`[data-testid="section-link-${id}"]`)
+  await expect(link).toBeVisible({ timeout: 15_000 })
+  await link.click()
+  await expect(page.locator(`[data-testid="section-${id}"]`)).toBeVisible({ timeout: 10_000 })
+}
+
 async function clearSession(page) {
   await page.goto('/login')
   // Clear everything, then mark this context anonymous so the
@@ -743,11 +766,14 @@ test.describe('Production Smoke Tests', () => {
   })
 
   test('BROWSE-06: Apple fundamentals loads with data', async ({ page }) => {
+    // A ticker's old tab URL lands on the company's figures: the company's
+    // page at its Financials section, or the ticker's own figures page when
+    // no company record is behind it.
     await page.goto('/c/AAPL/fundamentals')
-    await expect(page.locator('[data-testid="financials-panel"]')).toBeVisible({ timeout: 20_000 })
-    await expect(
-      page.locator('[data-testid="ticker-header"]').or(page.locator('text=APPLE')),
-    ).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('[data-testid="financials-section"]')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('[data-testid="financials-panel"]').first()).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('[data-testid="entity-title"], [data-testid="ticker-detail"] h1').first())
+      .toHaveText(/APPLE|AAPL/i, { timeout: 10_000 })
   })
 
   test('BROWSE-07: Contracts view renders', async ({ page }) => {
@@ -760,17 +786,8 @@ test.describe('Production Smoke Tests', () => {
     // detail page (which carries the integrity profile + an outward link
     // to TED), instead of jumping straight to ted.europa.eu. Pin that the
     // row links are in-app detail links and that no row links out to TED.
-    await page.goto('/')
-    const searchInput = page.locator('input[type="search"]').first()
-    await searchInput.fill('Siemens AG')
-    await expect(page.locator('.gmr-card').first()).toBeVisible({ timeout: 10_000 })
-    await page.locator('.gmr-card').first().click()
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 10_000 })
-
-    const procCat = page.locator('[data-testid="view-cat-procurement"]').first()
-    if (await procCat.isVisible().catch(() => false)) await procCat.click()
-    const contractsTab = page.locator('[data-testid="view-tab-contracts"]').first()
-    if (await contractsTab.isVisible().catch(() => false)) await contractsTab.click()
+    await openEntityFromSearch(page, 'Siemens AG')
+    await openSection(page, 'contracts')
     await expect(page.locator('[data-testid="contracts-panel"]').first())
       .toBeVisible({ timeout: 20_000 })
 
@@ -870,19 +887,10 @@ test.describe('Production Smoke Tests', () => {
     // page (with the integrity profile), and from there an outward link
     // goes to the original TED notice — landing on a page about *this*
     // contract (the old blank-UUID-page regression stays guarded).
-    await page.goto('/')
     await demoMark(page, 'PROC-CONTRACT-DETAIL — search for Siemens AG')
-    const searchInput = page.locator('input[type="search"]').first()
-    await searchInput.fill('Siemens AG')
-    await expect(page.locator('.gmr-card').first()).toBeVisible({ timeout: 10_000 })
-    await page.locator('.gmr-card').first().click()
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 10_000 })
-
-    await demoMark(page, 'Open Procurement → Contracts')
-    const procCat = page.locator('[data-testid="view-cat-procurement"]').first()
-    if (await procCat.isVisible().catch(() => false)) await procCat.click()
-    const contractsTab = page.locator('[data-testid="view-tab-contracts"]').first()
-    if (await contractsTab.isVisible().catch(() => false)) await contractsTab.click()
+    await openEntityFromSearch(page, 'Siemens AG')
+    await demoMark(page, 'Open the contracts section')
+    await openSection(page, 'contracts')
     await expect(page.locator('[data-testid="contracts-panel"]').first())
       .toBeVisible({ timeout: 20_000 })
 
@@ -975,65 +983,41 @@ test.describe('Production Smoke Tests', () => {
   test('PROC-COUNTERPARTY-LINK: contracts rows link to the counterparty profile', async ({ page }) => {
     // Regression for the prod ask: clicking the authority / contractor
     // cell in the contracts panel had no effect — it was plain text.
-    // The contracts panel now wraps each cell in a RouterLink to
-    // /c/<id>/profile when the API provides the linkable id
+    // The contracts panel now wraps each cell in a RouterLink to the
+    // counterparty's page (/authority/<id>, /company/<id>) when the API
+    // provides the linkable id
     // (authority_id for company-view rows, contractor_gmr_id for
     // authority-view rows). The fontem-api side returns those ids; the
     // fontem-web side renders them. End-to-end pin: navigate to a
     // company's contracts → click the first counterparty link → land
     // on the authority's profile route.
-    await page.goto('/')
     await demoMark(page, 'PROC-COUNTERPARTY-LINK — search for Siemens AG')
-    const searchInput = page.locator('input[type="search"]').first()
-    await searchInput.fill('Siemens AG')
-    await expect(page.locator('.gmr-card').first()).toBeVisible({ timeout: 10_000 })
-    await demoMark(page, 'Pick the Siemens AG search result')
-    await page.locator('.gmr-card').first().click()
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 10_000 })
-
-    await demoMark(page, 'Open the Procurement → Contracts tab')
-    const procCat = page.locator('[data-testid="view-cat-procurement"]').first()
-    if (await procCat.isVisible().catch(() => false)) await procCat.click()
+    await openEntityFromSearch(page, 'Siemens AG')
+    await demoMark(page, 'Open the contracts section')
+    await openSection(page, 'contracts')
     await expect(page.locator('[data-testid="contracts-panel"]').first())
       .toBeVisible({ timeout: 20_000 })
 
     const counterparty = page.locator('[data-testid^="contract-counterparty-link-"]').first()
     await counterparty.waitFor({ state: 'visible', timeout: 20_000 })
     const href = await counterparty.getAttribute('href')
-    // Profile route shape: /c/<id>/profile. Embed-stable URL.
-    expect(href).toMatch(/^\/c\/[^/]+\/profile$/)
+    // The counterparty's own page: one URL per entity.
+    expect(href).toMatch(/^\/(authority|company)\/[^/#]+$/)
     await demoMark(page, `Counterparty cell is a link to ${href}`)
 
     // Click and verify the URL changes to the counterparty profile.
     await counterparty.click()
-    await page.waitForURL(/\/c\/[^/]+\/profile$/, { timeout: 10_000 })
-    // The destination should mount the same data-view shell.
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 10_000 })
+    await page.waitForURL(/\/(authority|company)\/[^/#]+$/, { timeout: 10_000 })
+    // The destination is the counterparty's page.
+    await expect(page.locator('[data-testid="entity-title"]')).toBeVisible({ timeout: 20_000 })
     await demoMark(page, 'Landed on the authority profile ✓', 2000)
   })
 
   test('BROWSE-08: Graph explorer renders and supports expand/collapse', async ({ page }) => {
-    // Siemens AG has graph connections (e.g. Universität Stuttgart)
-    await page.goto('/')
-    const searchInput = page.locator('input[type="search"]').first()
-    await searchInput.fill('Siemens AG')
-    await expect(page.locator('.gmr-card').first()).toBeVisible({ timeout: 10_000 })
-    await page.locator('.gmr-card').first().click()
-    // Card click navigates to /c/<uuid>/profile (the Overview group's
-    // default view). Wait for the DataViewSelector to mount before
-    // looking for the Graph Explorer tab — under load the SPA can
-    // need >1s to settle.
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 10_000 })
-    // Click the Graph Explorer tab. The SPA's testid is
-    // `view-opt-graph` (per the grouped DataViewSelector — was
-    // `view-graph` in the pre-grouping layout the original test
-    // assumed). Keep the legacy testid + the has-text fallback so
-    // the test survives the next rename.
-    const graphTab = page.locator(
-      '[data-testid="view-opt-graph"], [data-testid="view-graph"], button:has-text("Graph Explorer")',
-    ).first()
-    await expect(graphTab).toBeVisible({ timeout: 5_000 })
-    await graphTab.click()
+    // Siemens AG has graph connections (e.g. Universität Stuttgart). The
+    // graph is a section of the company's page, mounted when reached.
+    await openEntityFromSearch(page, 'Siemens AG')
+    await openSection(page, 'connections')
     // The ge-canvas wrapper mounts immediately but stays
     // `display: none` until the first frame paints. Waiting for the
     // *visible* state can timeout under load even though the graph
@@ -1080,22 +1064,9 @@ test.describe('Production Smoke Tests', () => {
       }
     })
 
-    await page.goto('/')
-    const searchInput = page.locator('input[type="search"]').first()
-    await searchInput.fill('Siemens AG')
-    await expect(page.locator('.gmr-card').first()).toBeVisible({ timeout: 10_000 })
-    await page.locator('.gmr-card').first().click()
-    await page.waitForTimeout(800)
-
-    // Expand the Procurement group to reveal its sub-views
-    const procCat = page.locator('[data-testid="view-cat-procurement"]').first()
-    await expect(procCat).toBeVisible({ timeout: 10_000 })
-    await procCat.click()
-
-    // Click the "Business Map" view tab (Procurement group)
-    const mapTab = page.locator('[data-testid="view-opt-entity-nuts-map"]').first()
-    await expect(mapTab).toBeVisible({ timeout: 10_000 })
-    await mapTab.click()
+    // The business map is a section of the company's page.
+    await openEntityFromSearch(page, 'Siemens AG')
+    await openSection(page, 'map')
 
     // The map container and controls must be visible
     await expect(page.locator('[data-testid="entity-nuts-map"]')).toBeVisible({ timeout: 20_000 })
@@ -1119,7 +1090,8 @@ test.describe('Production Smoke Tests', () => {
 
     // The shared viz actions menu must be present (widget interface).
     // Save now lives behind the ⋮ menu, so assert the menu button itself.
-    await expect(page.locator('[data-testid="pocket-menu-btn"]')).toBeVisible()
+    // The map's own chart actions: the page holds other charts' too.
+    await expect(page.locator('[data-testid="section-map"] [data-testid="pocket-menu-btn"]')).toBeVisible()
 
     // ── Verify the API returned highlighted regions ───────────────────────────
     // This is the key assertion: the backend must have returned ≥1 NUTS regions
@@ -1285,12 +1257,10 @@ test.describe('Production Smoke Tests', () => {
     const UUID = '867f66f4-4aa4-5737-9bed-d51e2746a729' // gitleaks:allow — public gmr_id (Siemens Energy AG/ADR)
     await page.goto(`/c/${UUID}/summary`)
     await demoMark(page, `PROFILE-NO-UUID — navigate to /c/${UUID.slice(0, 8)}…/summary`)
-    await expect(page.locator('[data-testid="financials-panel"]')).toBeVisible({ timeout: 20_000 })
-    // Wait for the resolve call to populate the company name. The
-    // resolver hits /api/companies first; on staging this entity has
-    // a known company_name.
-    await expect(page.locator('[data-testid="financials-title"]'))
-      .toHaveText(/Siemens|Entity profile/, { timeout: 15_000 })
+    // The old URL lands on the company's page; its heading is the name.
+    await expect(page).toHaveURL(new RegExp(`/company/${UUID}`), { timeout: 20_000 })
+    await expect(page.locator('[data-testid="entity-title"]'))
+      .toHaveText(/Siemens/, { timeout: 20_000 })
     await demoMark(page, 'Header shows the company name, not the UUID ✓', 2000)
 
     // The summary-ticker pill (inside SummaryPanel) shows a listing's
@@ -1336,17 +1306,15 @@ test.describe('Production Smoke Tests', () => {
     const AUTH = '97cebd5c-0b1a-527b-b8fb-8053ee35f2a8' // gitleaks:allow — public authority_id (Danish Ministry of Defence)
     await page.goto(`/c/${AUTH}/profile`)
     await demoMark(page, 'PROFILE-FIN-HIDDEN — open a known authority profile')
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 15_000 })
-
-    // Give the resolver up to 15s to identify the entity as an authority
-    // and re-emit the view list. Once it does, view-cat-financials is
-    // gone from the strip entirely (not greyed, not aria-disabled).
-    await expect(page.locator('[data-testid="view-cat-financials"]'))
-      .toHaveCount(0, { timeout: 15_000 })
-    await demoMark(page, 'Financials tab is gone (not greyed) ✓', 2000)
-    // Sanity: the other groups are still there.
-    await expect(page.locator('[data-testid="view-cat-overview"]')).toBeVisible()
-    await expect(page.locator('[data-testid="view-cat-procurement"]')).toBeVisible()
+    // An authority's page has no Financials section at all (not greyed).
+    await expect(page).toHaveURL(new RegExp(`/authority/${AUTH}`), { timeout: 20_000 })
+    await expect(page.locator('[data-testid="section-nav"]')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('[data-testid="section-link-financials"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="section-financials"]')).toHaveCount(0)
+    await demoMark(page, 'No Financials section ✓', 2000)
+    // Sanity: the other sections are still there.
+    await expect(page.locator('[data-testid="section-link-overview"]')).toBeVisible()
+    await expect(page.locator('[data-testid="section-link-contracts"]')).toBeVisible()
   })
 
   test('PROFILE-AUTHORITY-NAME: authority profile header shows the name, never the UUID', async ({ page }) => {
@@ -1358,14 +1326,14 @@ test.describe('Production Smoke Tests', () => {
     const AUTH = '97cebd5c-0b1a-527b-b8fb-8053ee35f2a8' // gitleaks:allow — public authority_id (Danish Ministry of Defence)
     await page.goto(`/c/${AUTH}/profile`)
     await demoMark(page, `PROFILE-AUTHORITY-NAME — open /c/${AUTH.slice(0, 8)}…/profile`)
-    await expect(page.locator('[data-testid="financials-panel"]')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('[data-testid="entity-profile"]')).toBeVisible({ timeout: 20_000 })
 
     // Wait for the resolver round-trip — the header should land on the
     // authority's actual name. We don't know the exact name across
     // staging seeds, so just assert it's *some* non-UUID string with
     // letters. The hard contract is the next line: the UUID must not
     // appear in the body.
-    const title = page.locator('[data-testid="financials-title"]')
+    const title = page.locator('[data-testid="entity-title"]')
     await expect(title).not.toHaveText(/^[0-9a-f-]+$/i, { timeout: 15_000 })
     await expect(title).toHaveText(/[A-Za-z]{3,}/, { timeout: 5_000 })
     await demoMark(page, 'Title resolves to the authority name ✓', 2000)
@@ -1401,16 +1369,16 @@ test.describe('Production Smoke Tests', () => {
     // Regression for the chore: the Long-Term Value sub-view was
     // removed from the user-clickable strip (2026-05-31). The panel and
     // /api/:ticker/gmr_data are gone too (2026-11-22).
-    await page.goto('/c/AAPL/profile')
-    await demoMark(page, 'PROFILE-ANALYSIS-GONE — open /c/AAPL/profile')
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 15_000 })
-    await expect(page.locator('[data-testid="view-cat-analysis"]')).toHaveCount(0)
-    await demoMark(page, 'view-cat-analysis is gone from the tab strip ✓', 2000)
-    // Sanity: other categories are still there.
-    await expect(page.locator('[data-testid="view-cat-overview"]')).toBeVisible()
-    await expect(page.locator('[data-testid="view-cat-financials"]')).toBeVisible()
-    await expect(page.locator('[data-testid="view-cat-procurement"]')).toBeVisible()
-    await demoMark(page, 'Overview / Financials / Procurement still wired ✓', 2000)
+    const UUID = '867f66f4-4aa4-5737-9bed-d51e2746a729' // gitleaks:allow — public gmr_id (Siemens Energy AG/ADR)
+    await page.goto(`/company/${UUID}`)
+    await demoMark(page, 'PROFILE-ANALYSIS-GONE — open a listed company')
+    await expect(page.locator('[data-testid="section-nav"]')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('[data-testid="section-link-analysis"]')).toHaveCount(0)
+    await demoMark(page, 'No Analysis section ✓', 2000)
+    // Sanity: the other sections are still there.
+    await expect(page.locator('[data-testid="section-link-overview"]')).toBeVisible()
+    await expect(page.locator('[data-testid="section-link-contracts"]')).toBeVisible()
+    await demoMark(page, 'Overview / Contracts still wired ✓', 2000)
   })
 
 })
