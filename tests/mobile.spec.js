@@ -9,8 +9,9 @@
  *
  *   - cookie consent banner reflows to column layout and can occlude
  *     the AssistPanel input (the recurring user-reported bug);
- *   - the data-view selector switches from horizontal nav to a
- *     dropdown — different DOM, different selectors;
+ *   - an entity page's sections stay reachable (the section links; the
+ *     tabbed shell's data-view selector switched from horizontal nav to a
+ *     dropdown — different DOM, different selectors);
  *   - the contracts panel switches from a table to a card list —
  *     different testids on each card;
  *   - native scroll + touch hit-testing on narrow widths.
@@ -97,20 +98,27 @@ test.describe.serial('Mobile Smoke Suite', () => {
     await demoMark(page, 'Result card visible — narrow viewport handles it ✓', 2000)
   })
 
-  test('MOBILE-3: data view selector switches to the dropdown affordance', async ({ page }) => {
-    // Desktop renders a vertical category nav (`.dvs-desktop`). Mobile
-    // renders a single dropdown button (`.dvs-mobile` ⇒ `view-dropdown-btn`).
-    // The CSS breakpoint is 640 px — iPhone-13 sits well below that, so
-    // the mobile branch must mount.
-    await page.goto('/c/AAPL/profile')
-    await expect(page.locator('[data-testid="view-selector"]')).toBeVisible({ timeout: 15_000 })
-    await demoMark(page, 'MOBILE-3 — open a company profile on mobile')
-    const mobileBtn = page.locator('[data-testid="view-dropdown-btn"]')
-    await expect(mobileBtn).toBeVisible()
-    await demoMark(page, 'Dropdown btn is the mobile nav affordance ✓', 2000)
-    await mobileBtn.click()
-    await expect(page.locator('[data-testid="view-dropdown"]')).toBeVisible()
-    await demoMark(page, 'Dropdown opens with all categories ✓', 2000)
+  test('MOBILE-3: an entity page keeps its sections reachable on a narrow screen', async ({ page }) => {
+    // One page per entity (fontem-web, 2026-12-20): a row of section links
+    // that scrolls sideways replaced the tabbed shell's menu, whose mobile
+    // form was a dropdown. Either is the narrow-screen way to the sections.
+    const AUTH = '97cebd5c-0b1a-527b-b8fb-8053ee35f2a8' // gitleaks:allow — public authority_id (Danish Ministry of Defence)
+    await page.goto(`/authority/${AUTH}`)
+    await demoMark(page, 'MOBILE-3 — open an entity page on mobile')
+    const nav = page.locator('[data-testid="section-nav"], [data-testid="view-selector"]').first()
+    await expect(nav).toBeVisible({ timeout: 20_000 })
+    if (await page.locator('[data-testid="section-nav"]').count()) {
+      // The row may be wider than the screen; the page itself must not be.
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      expect(overflow).toBeLessThanOrEqual(1)
+      await page.locator('[data-testid="section-link-contracts"]').click()
+      await expect(page).toHaveURL(/#contracts$/)
+      await expect(page.locator('[data-testid="section-contracts"]')).toBeInViewport({ timeout: 10_000 })
+    } else {
+      await page.locator('[data-testid="view-dropdown-btn"]').click()
+      await expect(page.locator('[data-testid="view-dropdown"]')).toBeVisible()
+    }
+    await demoMark(page, 'Sections reachable on mobile ✓', 2000)
   })
 
   test('MOBILE-4: contracts panel switches to the card list (not the table) on narrow widths', async ({ page }) => {
