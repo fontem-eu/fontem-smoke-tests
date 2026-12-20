@@ -39,8 +39,12 @@ so a bare run cannot reach the live site by accident.
 ```sh
 BASE_URL=https://fontem.testing.void42.internal \
 TEST_EMAIL=... TEST_PASSWORD=... \
-npx playwright test --project=chromium
+npx playwright test
 ```
+
+That runs every project, as the promotion gate does: `chromium` (every
+spec that is not another project's), `mobile-chromium` (the iPhone 13
+viewport, in Chromium) and `extensions`. Add `--project=<name>` to run one.
 
 Credentials live in the `gmr-smoke-creds` secret in `fontem-testing` and
 `fontem-staging` (synced from Vault at `secret/gmr-staging/smoke-creds`):

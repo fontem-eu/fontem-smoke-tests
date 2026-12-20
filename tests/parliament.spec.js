@@ -34,8 +34,13 @@ test.describe('European Parliament', () => {
   })
 
   test('PARL-02: from the menu to a debate, to a politician and how they voted', async ({ page }) => {
+    // The menu's entry is the EU Parliament page (fontem-web 39cdc2b8); its
+    // Debates tab has the latest and links all of them.
     await page.goto('/')
-    await page.getByTestId('nav-debates').click()
+    await page.getByTestId('nav-parliament').click()
+    await page.waitForURL('**/parliament')
+    await page.getByTestId('parliament-tab-debates').click()
+    await page.getByTestId('parliament-all-debates').click()
     await page.waitForURL('**/debates')
     const debates = page.getByTestId('debate-row')
     await expect(debates.first()).toBeVisible({ timeout: 20_000 })

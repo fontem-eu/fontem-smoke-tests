@@ -63,6 +63,19 @@ async function clearCookieConsent(page) {
   await page.evaluate(() => localStorage.removeItem('gmr-cookie-consent'))
 }
 
+// On a phone the assistant has no floating button (fontem-web 500ddc39,
+// 2026-12-09: it sat over the text of every page). It opens from the menu:
+// More on the tab bar, then AI Assistant, which is there when signed in.
+//
+// Both are clicked as events rather than taps. While the cookie banner is
+// up it covers the tab bar (z-index 1000 over 76, by design: MobileTabBar),
+// so a tap on More lands on the banner. MOBILE-5 and -6 need the panel open
+// under the banner, to measure how its input clears it.
+async function openAssistant(page) {
+  await page.getByTestId('tab-more').dispatchEvent('click')
+  await page.getByTestId('nav-assistant').dispatchEvent('click')
+}
+
 // Setup helper: create a fresh story we can park the AssistPanel on.
 // The assistant only mounts inside the report editor route.
 async function createStory(page) {
@@ -152,7 +165,7 @@ test.describe.serial('Mobile Smoke Suite', () => {
       .toBeVisible({ timeout: 5_000 })
     await demoMark(page, 'MOBILE-5 — cookie banner visible (column layout)')
 
-    await page.click('[data-testid="assist-toggle"]')
+    await openAssistant(page)
     const input = page.locator('[data-testid="assist-input"]')
     const banner = page.locator('[data-testid="cookie-consent-banner"]')
     await expect(input).toBeVisible({ timeout: 5_000 })
@@ -180,7 +193,7 @@ test.describe.serial('Mobile Smoke Suite', () => {
     await expect(page.locator('[data-testid="cookie-consent-banner"]'))
       .toBeVisible({ timeout: 5_000 })
     await demoMark(page, 'MOBILE-6 — banner is up, AssistPanel reads its height')
-    await page.click('[data-testid="assist-toggle"]')
+    await openAssistant(page)
     await expect(page.locator('[data-testid="assist-input"]')).toBeVisible({ timeout: 5_000 })
 
     // The cookie-banner offset lives on the `.assist-input` FORM
@@ -239,7 +252,7 @@ test.describe.serial('Mobile Smoke Suite', () => {
     await page.click('[data-testid="cookie-consent-accept"]').catch(() => {})
 
     await demoMark(page, 'MOBILE-7 — open the AssistPanel')
-    await page.click('[data-testid="assist-toggle"]')
+    await openAssistant(page)
     await expect(page.locator('[data-testid="assist-input"]')).toBeVisible({ timeout: 5_000 })
 
     // 1. --visible-vh is published to <html>

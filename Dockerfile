@@ -103,4 +103,4 @@ RUN mkdir -p /usr/share/void42/sbom \
 # image by hand.
 ENV BASE_URL=https://fontem.testing.void42.internal
 
-CMD ["npx", "playwright", "test", "--project=chromium", "--project=extensions"]
+CMD ["npx", "playwright", "test"]
