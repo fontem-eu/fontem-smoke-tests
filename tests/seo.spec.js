@@ -215,6 +215,53 @@ test.describe('crawler discovery', () => {
 })
 
 /**
+ * What a search engine renders. Google and Bing index a page as it stands
+ * after its JavaScript has run. robots.txt used to disallow /api/ and
+ * /capi/, so the app could load nothing and replaced every server-rendered
+ * page with "This page could not be loaded", and Search Console indexed
+ * almost none of them (2026-12-20). An indexing crawler now gets the
+ * server-rendered page without the app bundle (fontem-web
+ * server/crawlerPage.js), and the APIs are open to renderers but never
+ * indexed themselves.
+ */
+const GOOGLEBOT = 'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 '
+  + '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'
+
+test.describe('what a search engine renders', () => {
+  test('Googlebot gets an entity page without the app that would replace it', async ({ request }) => {
+    const p = await firstFromShard(request, '/sitemap-authorities-DEU.xml')
+    const res = await request.get(p, { headers: { 'User-Agent': GOOGLEBOT } })
+    expect(res.status(), p).toBe(200)
+    const html = await res.text()
+    expect(html).toMatch(/<h1>[^<]+<\/h1>/)
+    expect(new URL(canonicalOf(html)).pathname).toBe(p)
+    expect(html, 'no app bundle for a crawler').not.toContain('type="module"')
+    expect(jsonLdTypes(html)).toContain('GovernmentOrganization')
+    // Everyone else still gets the app.
+    expect(await (await request.get(p)).text()).toContain('type="module"')
+  })
+
+  test('the SPA shell keeps its app, even for Googlebot', async ({ request }) => {
+    // A shell without the bundle is an empty page.
+    const html = await (await request.get('/petitions', { headers: { 'User-Agent': GOOGLEBOT } })).text()
+    expect(html).toContain('type="module"')
+  })
+
+  test('robots.txt leaves the APIs open to renderers', async ({ request }) => {
+    const body = await (await request.get('/robots.txt')).text()
+    expect(body).not.toMatch(/^Disallow:\s*\/api\/?\s*$/m)
+    expect(body).not.toMatch(/^Disallow:\s*\/capi\/?\s*$/m)
+  })
+
+  test('no API answer is indexed as a page of its own', async ({ request }) => {
+    for (const p of ['/api/countries', '/capi/health']) {
+      const res = await request.get(p)
+      expect(res.headers()['x-robots-tag'], p).toBe('noindex')
+    }
+  })
+})
+
+/**
  * What GPTBot, ClaudeBot, ChatGPT's and Claude's link fetchers, Perplexity
  * and CCBot read: none of them run JavaScript, so the entity pages are
  * rendered on the server (fontem-web src/ssr/pages.js). Entities come from
