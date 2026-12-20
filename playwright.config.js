@@ -46,14 +46,16 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      // Desktop suite covers tests/{smoke,auth-helper,consolidator,i18n}.spec.js
-      // — the mobile spec is opted out via the matcher below.
-      // `seo` is in the desktop project only because the project has to
-      // own it somewhere — it drives no browser at all. Every assertion
-      // there goes through request.get(), which is raw HTML with no
-      // JavaScript executed: exactly what GPTBot, ClaudeBot,
-      // PerplexityBot and CCBot see.
-      testMatch: /(assist-conversations|atlas-widget|smoke|auth-helper|consolidator|i18n|i18n-pages|pocket-story|investigations|investigation-stories|investigation-viz|permissions-matrix|dossiers|data-studio|data-studio-ai|articles|translations|seo|briefings|wikidata|discussions|password-reset|search-ranks|search-near|live-notifications|onboarding|ask|country-finance|country-rrf-ownership|ai-activity|authority-twin|catalogue)\.spec\.js$/,
+      // Every spec that is not another project's. This used to be a list of
+      // file names, and two specs (parliament, profile) were written after
+      // it and never ran anywhere; the mobile project was not in the gate's
+      // command either (found 2026-12-20). A new spec is now in the gate by
+      // being in tests/.
+      //
+      // `seo` drives no browser at all: every assertion there goes through
+      // request.get(), which is raw HTML with no JavaScript executed.
+      testMatch: /\.spec\.js$/,
+      testIgnore: /(?:mobile|extensions)\.spec\.js$/,
       use: { ...devices['Desktop Chrome'] },
     },
     {
@@ -71,7 +73,11 @@ export default defineConfig({
       // CAN'T see: cookie-banner / chat-input overlap, mobile dropdown
       // nav, narrow contracts-cards rendering.
       testMatch: /mobile\.spec\.js$/,
-      use: { ...devices['iPhone 13'] },
+      // The iPhone 13 viewport, touch and user agent, in Chromium. The
+      // descriptor alone picks WebKit, which the gate image does not carry
+      // (it installs Playwright's Chromium only), and this project was
+      // always meant to be the Chromium one.
+      use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium', browserName: 'chromium' },
     },
   ],
 })

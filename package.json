@@ -7,7 +7,7 @@
   "scripts": {
     "test": "npx playwright test",
     "test:chromium": "npx playwright test --project=chromium",
-    "lint": "eslint tests/ && node --test tests/prompt-lint.test.js tests/sweep-leftovers.test.js tests/image-copies.test.js"
+    "lint": "eslint tests/ && node --test tests/prompt-lint.test.js tests/sweep-leftovers.test.js tests/image-copies.test.js tests/gate-covers-every-spec.test.js"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
