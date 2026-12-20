@@ -291,6 +291,17 @@ test.describe('server-rendered pages', () => {
     expect(new URL(canonicalOf(contract)).pathname).toBe(contracts[0])
   })
 
+  test('a public body\'s page says whom it buys from, in which sectors, and where', async ({ request }) => {
+    // The server-rendered page used to stop at two short contract lists; what
+    // a search engine indexes is now what the app shows (fontem-web #1009).
+    const p = await firstFromShard(request, '/sitemap-authorities-DEU.xml')
+    const html = await (await request.get(p)).text()
+    for (const heading of ['Largest contracts', 'Most recent contracts', 'Main suppliers', 'Main sectors', 'Where its suppliers are']) {
+      expect(html, `${p} should have "${heading}"`).toContain(`<h2>${heading}</h2>`)
+    }
+    expect(visibleWords(html), 'a reader without JS must get the page, not a skeleton').toBeGreaterThan(300)
+  })
+
   test("a politician's page is readable and may be indexed", async ({ request }) => {
     const p = await firstFromShard(request, '/sitemap-politicians.xml')
     expect(p).toMatch(/^\/politician\/\d+$/)
