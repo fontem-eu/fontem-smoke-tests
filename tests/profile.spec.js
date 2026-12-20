@@ -40,6 +40,28 @@ async function fetchOwnerAndAnon(page, userId) {
   }, userId)
 }
 
+// The assistant's floating button sits at the bottom left, beside the rail,
+// over whatever the page has scrolled under it. The edit form's controls
+// land there (a checkbox at y≈669 of 720 once the form had been saved and
+// reopened), and a click then opened the assistant: the checkbox "did not
+// change its state", or Save never happened, the form stayed open (which
+// hides the email line), and the old address was still public. A control
+// is brought to the middle of the screen before it is used.
+async function centred(locator) {
+  await locator.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  return locator
+}
+
+/** Save the form, and wait for the server to have taken it. */
+async function save(page) {
+  // By path: the app adds ?lang= to its API calls.
+  const saved = page.waitForResponse((r) => new URL(r.url()).pathname === '/capi/users/me/profile'
+    && r.request().method() === 'PUT')
+  await (await centred(page.locator('[data-testid="profile-save-btn"]'))).click()
+  expect((await saved).ok()).toBe(true)
+  await expect(page.locator('[data-testid="profile-save-btn"]')).toHaveCount(0, { timeout: 10_000 })
+}
+
 test.describe('Profile editing', () => {
   test('menu → profile, summary + schemeless link persist, avatar upload', async ({ page }) => {
     // 1. reach own profile through the profile menu
@@ -56,7 +78,7 @@ test.describe('Profile editing', () => {
     await page.click('[data-testid="profile-add-link"]')
     await page.locator('[data-testid="profile-link-name"]').last().fill('LinkedIn')
     await page.locator('[data-testid="profile-link-url"]').last().fill('linkedin.com/in/smoke')
-    await page.click('[data-testid="profile-save-btn"]')
+    await save(page)
 
     // the link renders, normalised to https (not dropped)
     const link = page.locator('[data-testid="profile-links"] a', { hasText: 'LinkedIn' }).last()
@@ -95,8 +117,8 @@ test.describe('Profile editing', () => {
     // --- Phase A: "display email" UNCHECKED → public email must be empty ------
     await page.click('[data-testid="profile-edit-btn"]')
     const show = page.locator('[data-testid="profile-show-email"]')
-    if (await show.isChecked()) await show.uncheck()
-    await page.click('[data-testid="profile-save-btn"]')
+    if (await show.isChecked()) await (await centred(show)).uncheck()
+    await save(page)
     await expect(page.locator('[data-testid="profile-email"]')).toHaveCount(0, { timeout: 10_000 })
 
     let seen = await fetchOwnerAndAnon(page, userId)
@@ -107,10 +129,10 @@ test.describe('Profile editing', () => {
     //     the ACCOUNT email must never appear in the anonymous payload --------
     const custom = `public-${Date.now()}@example.com`
     await page.click('[data-testid="profile-edit-btn"]')
-    await page.locator('[data-testid="profile-show-email"]').check()
-    await page.locator('[data-testid="profile-use-custom-email"]').check()
+    await (await centred(page.locator('[data-testid="profile-show-email"]'))).check()
+    await (await centred(page.locator('[data-testid="profile-use-custom-email"]'))).check()
     await page.locator('[data-testid="profile-custom-email"]').fill(custom)
-    await page.click('[data-testid="profile-save-btn"]')
+    await save(page)
     await expect(page.locator('[data-testid="profile-email"]')).toContainText(custom, { timeout: 10_000 })
 
     seen = await fetchOwnerAndAnon(page, userId)
