@@ -43,7 +43,9 @@ test.describe('Authority that is also a company', () => {
 
   test('TWIN-02: the company page opens on the authority, wins first', async ({ page }) => {
     await page.goto(`/company/${COMPANY}/profile`)
-    await expect(page).toHaveURL(new RegExp(`/authority/${AUTHORITY}/profile$`), { timeout: 20_000 })
+    // One page per entity (fontem-web, 2026-12-20): the old tab URL lands on
+    // the authority's page, at its top. The tabbed shell kept /profile.
+    await expect(page).toHaveURL(new RegExp(`/authority/${AUTHORITY}(/profile)?$`), { timeout: 20_000 })
 
     const banner = page.getByTestId('twin-supplier-banner')
     await expect(banner).toBeVisible({ timeout: 20_000 })
@@ -60,7 +62,7 @@ test.describe('Authority that is also a company', () => {
     expect(order).toEqual(['twin-contracts-won', 'twin-contracts-bought'])
   })
 
-  test('TWIN-03: the Contracts tab lists both sides', async ({ page }) => {
+  test('TWIN-03: the Contracts section lists both sides', async ({ page }) => {
     await page.goto(`/authority/${AUTHORITY}/contracts`)
     const won = page.getByTestId('twin-contracts-won')
     const bought = page.getByTestId('twin-contracts-bought')
