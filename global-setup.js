@@ -18,6 +18,7 @@ import fs from 'node:fs/promises'
 import https from 'node:https'
 import http from 'node:http'
 
+import { ensurePublishedStory } from './published-story.js'
 import { sweepLeftovers } from './sweep-leftovers.js'
 
 // What one suite start may spend deleting earlier runs' leftovers. A
@@ -163,6 +164,15 @@ export default async function globalSetup() {
     console.log(`[global-setup] earlier runs' leftovers: ${JSON.stringify(swept)}`)
   } catch (err) {
     console.warn(`[global-setup] could not sweep earlier runs' leftovers: ${err.message}`)
+  }
+
+  // A public story for the tests that read one (published-story.js). Not
+  // fatal either: those tests then fail by name, with this line above them.
+  try {
+    const story = await ensurePublishedStory({ origin: ORIGIN, token: data.access_token })
+    console.log(`[global-setup] public story: ${JSON.stringify(story)}`)
+  } catch (err) {
+    console.warn(`[global-setup] could not make a public story: ${err.message}`)
   }
 
   await fs.writeFile(STATE_PATH, JSON.stringify(state, null, 2))
