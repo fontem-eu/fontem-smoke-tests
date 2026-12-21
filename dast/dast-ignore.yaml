@@ -308,6 +308,25 @@ ignore:
     # most 32 this rule and the /assets/ one suppressed together before.
     max_instances: 80
 
+  # ── Money values in the Atlas data sets ──────────────────────────────
+  - alert: Timestamp Disclosure - Unix
+    url_regex: "/api/atlas/series(\\?.*)?$"
+    reason: >-
+      Ten-digit integer parts of money amounts in a statistical data set, read
+      as Unix timestamps by a regex. The endpoint returns a data set's rows,
+      and several hold national totals in euro or local currency.
+    evidence: >-
+      New in the scan of 2026-12-21 01:30, which failed on it alone: 19
+      instances, all on ?dataset=wid_hweal_dist&nuts_level=0&start=2025
+      (household wealth by group, World Inequality Database). Read from the
+      dast API the same morning: 121 ten-digit tokens in 34,748 rows, every
+      one under the key "value" and with a fractional part (1304038276.9,
+      1648740316.3, 3233281002.2, 4014093447.8). The flagged ones read as
+      dates from 2020 to 2036, which no clock spreads over one response.
+      Scoped to this path: the alert anywhere else still fails the gate.
+    added: 2026-12-21
+    max_instances: 60
+
   # ── The visitor's own Ask allowance reset time ───────────────────────
   - alert: Timestamp Disclosure - Unix
     url_regex: "/capi/ask/(allowance|stream)(\\?.*)?$"
