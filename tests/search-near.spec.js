@@ -22,6 +22,27 @@ const searchRequest = (page, wanted) => page.waitForRequest(
   { timeout: 20_000 },
 )
 
+/**
+ * One page of search results, once every store has answered. A cold read
+ * of the shared stores runs out of time and the next is quick. It shows as
+ * a 504 or, when a single kind was late, as a 200 that names it in
+ * `partial` (promote 39376, 2026-12-21: three nodes had rebooted that
+ * afternoon, and legislation took 2.8 s cold against 0.5 s after).
+ */
+async function searchResults(request, query) {
+  let res
+  let body
+  for (let attempt = 0; attempt < 5; attempt++) {
+    res = await getHonouringRateLimit(request, `/api/search/results?${query}`)
+    if (res.status() === 504) continue
+    body = await res.json()
+    if (!body.partial?.length) break
+  }
+  expect(res.status(), await res.text()).toBe(200)
+  expect(body.partial ?? [], 'kinds that never answered in time').toEqual([])
+  return body
+}
+
 test.describe('Search near the reader', () => {
   test('SEARCH-NEAR-01: the region estimate has its fields and is never cached', async ({ request }) => {
     const res = await getHonouringRateLimit(request, '/api/geo/client-region?lang=en')
@@ -56,16 +77,7 @@ test.describe('Search near the reader', () => {
     // SEARCH-RANK-02 asks for 20 too. On testing, 2026-11-20: Portuguese
     // results in the top 20 were 5 near PT and 0 near DE; German ones 3 near
     // DE and 0 near PT.
-    const search = async (near) => {
-      const url = `/api/search/results?q=hospital&limit=20${near ? `&near=${near}` : ''}`
-      let res
-      for (let attempt = 0; attempt < 5; attempt++) {
-        res = await getHonouringRateLimit(request, url)
-        if (res.status() !== 504) break
-      }
-      expect(res.status(), await res.text()).toBe(200)
-      return res.json()
-    }
+    const search = (near) => searchResults(request, `q=hospital&limit=20${near ? `&near=${near}` : ''}`)
     const plain = await search(null)
     const portugal = await search('PT')
     const germany = await search('DE')
@@ -79,18 +91,7 @@ test.describe('Search near the reader', () => {
   })
 
   test('SEARCH-NEAR-03: legal acts are found', async ({ request }) => {
-    // A cold read of the shared search database can take the 5 s timeout;
-    // the next is quick (see SEARCH-NEAR-02).
-    const found = async (query) => {
-      let res
-      for (let attempt = 0; attempt < 5; attempt++) {
-        res = await getHonouringRateLimit(request, `/api/search/results?${query}&limit=5`)
-        if (res.status() !== 504) break
-      }
-      expect(res.status(), await res.text()).toBe(200)
-      return res.json()
-    }
-    const acts = await found('q=regulation&types=legislation')
+    const acts = await searchResults(request, 'q=regulation&types=legislation&limit=5')
     expect(acts.results.length, 'no legal acts').toBeGreaterThan(0)
     for (const r of acts.results) {
       expect(r.type).toBe('legislation')
