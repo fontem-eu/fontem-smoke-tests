@@ -28,7 +28,9 @@ TARGET_CAPI="${TARGET_CAPI:-${TARGET}/capi}"
 NS="${DAST_NAMESPACE:-fontem-dast}"
 CM="${STATUS_CONFIGMAP:-dast-latest-report}"
 WORK="${WORK_DIR:-/work}"
-ASCAN_TIMEOUT="${ASCAN_TIMEOUT:-1800}"
+ASCAN_TIMEOUT="${ASCAN_TIMEOUT:-3600}"
+STREAM_TIMEOUT="${STREAM_TIMEOUT:-900}"
+ASCAN_STALL="${ASCAN_STALL:-300}"
 PSCAN_TIMEOUT="${PSCAN_TIMEOUT:-600}"
 # Traffic floor. The 2026-07-31 authenticated run produced 8,500+
 # messages; the unauthenticated June run produced 151 and looked clean.
@@ -176,41 +178,89 @@ while true; do
 done
 
 # ── Active scan ─────────────────────────────────────────────
-log "Active scan against $TARGET_CAPI"
-# curl -sf yields an EMPTY body on an HTTP error, so an unguarded
-# json.load here dies with a decoder traceback that says nothing about
-# what ZAP actually objected to. It failed exactly this way on the first
-# in-cluster run — "url_not_found: URL Not Found in the Scan Tree",
-# invisible behind a JSONDecodeError.
-ASCAN_RAW=$(curl -s --max-time 30 "$ZAP/JSON/ascan/action/scan/?url=${TARGET_CAPI}&recurse=true&inScopeOnly=false" || echo '')
-SID=$(echo "$ASCAN_RAW" | python3 -c "import json,sys;print(json.load(sys.stdin)['scan'])" 2>/dev/null || echo '')
-if [ -z "$SID" ]; then
-    log "::error:: ZAP refused to start the active scan against $TARGET_CAPI"
-    log "ZAP said: ${ASCAN_RAW:-<empty response>}"
-    exit 1
-fi
-START=$(date +%s)
-while true; do
-    [ $(( $(date +%s) - START )) -gt "$ASCAN_TIMEOUT" ] && { log "active scan timeout — partial results"; break; }
-    RAW=$(curl -s --max-time 10 "$ZAP/JSON/ascan/view/status/?scanId=${SID}" || echo '{}')
-    # A scan that VANISHES is not a scan at 0%. If ZAP restarts, the scan
-    # is gone and this endpoint answers {"code":"does_not_exist"} — which
-    # has no 'status' key, so a .get('status','0') default reported "0%"
-    # forever. That is what it did: 5 minutes of "active scan 0%" after an
-    # OOM, on course to hit the 30-minute timeout and then publish a
-    # verdict from a scan that had died. Fail instead.
-    if echo "$RAW" | grep -q 'does_not_exist'; then
-        log "::error:: active scan $SID disappeared — ZAP restarted mid-scan"
-        log "Check: kubectl -n $NS describe pod -l app=zap | grep -i oom"
-        log "Not publishing a verdict from a scan that did not finish."
+# In two parts, because of the answers that are streamed (text/event-stream).
+# ZAP does not read such a body, and never gives its connection back: once
+# they are all taken, every attack waits for a free one for good. That is what
+# kept every scan at 45-54% "until the time limit": on 2026-12-21 the last
+# request went out 37 minutes into the scan, and none in the 30 after it. So
+# everything else is attacked first, to the end, and the streams last, until
+# ZAP runs out of connections.
+# The trial of 2026-12-21: everything else, 158,933 requests in 35 minutes
+# (ASCAN_TIMEOUT 3600); the streams, 55% before ZAP stopped sending 8 minutes
+# in (ASCAN_STALL 300, STREAM_TIMEOUT 900). The whole scan took 71 minutes.
+STREAMS="${TARGET_CAPI}/(ask/stream|assist/chat/stream|assist/turns/[^/?]+/events|answers/[^/?]+/revise|live)([?].*)?"
+
+# only_attack <regex of what to leave out>
+only_attack() {
+    curl -sf --max-time 30 "$ZAP/JSON/ascan/action/clearExcludedFromScan/" >/dev/null
+    curl -sf --max-time 30 -G "$ZAP/JSON/ascan/action/excludeFromScan/" --data-urlencode "regex=$1" >/dev/null
+}
+
+# attack <limit in seconds>: a scan of TARGET_CAPI to its end, or until the
+# limit, or until ZAP has sent nothing for ASCAN_STALL. RESULT says which.
+attack() {
+    local limit=$1 raw sid start now state progress=0 requests=0 last=-1 moved
+    # curl -sf yields an EMPTY body on an HTTP error, so an unguarded
+    # json.load here dies with a decoder traceback that says nothing about
+    # what ZAP actually objected to. It failed exactly this way on the first
+    # in-cluster run — "url_not_found: URL Not Found in the Scan Tree",
+    # invisible behind a JSONDecodeError.
+    raw=$(curl -s --max-time 30 "$ZAP/JSON/ascan/action/scan/?url=${TARGET_CAPI}&recurse=true&inScopeOnly=false" || echo '')
+    sid=$(echo "$raw" | python3 -c "import json,sys;print(json.load(sys.stdin)['scan'])" 2>/dev/null || echo '')
+    if [ -z "$sid" ]; then
+        log "::error:: ZAP refused to start the active scan against $TARGET_CAPI"
+        log "ZAP said: ${raw:-<empty response>}"
         exit 1
     fi
-    S=$(echo "$RAW" | python3 -c "import json,sys;print(json.load(sys.stdin).get('status','0'))" 2>/dev/null || echo "0")
-    [ "$S" = "100" ] && break
-    log "active scan ${S}%"
-    sleep 15
-done
-log "Active scan done"
+    start=$(date +%s); moved=$start
+    while true; do
+        raw=$(curl -s --max-time 10 "$ZAP/JSON/ascan/view/scans/" || echo '{}')
+        state=$(echo "$raw" | SID="$sid" python3 -c '
+import json, os, sys
+scans = json.load(sys.stdin).get("scans")
+mine = [s for s in scans or [] if s["id"] == os.environ["SID"]]
+print("%(state)s %(progress)s %(reqCount)s" % mine[0] if mine else "gone" if scans == [] else "unknown")' 2>/dev/null || echo unknown)
+        # A scan that VANISHES is not a scan at 0%. If ZAP restarts, the scan
+        # is gone. Read as "0%", that was once 5 minutes of "active scan 0%"
+        # after an OOM, on course to publish a verdict from a scan that had
+        # died. Fail instead.
+        if [ "$state" = gone ]; then
+            log "::error:: active scan $sid disappeared — ZAP restarted mid-scan"
+            log "Check: kubectl -n $NS describe pod -l app=zap | grep -i oom"
+            log "Not publishing a verdict from a scan that did not finish."
+            exit 1
+        fi
+        now=$(date +%s)
+        [ "$state" = unknown ] || read -r state progress requests <<< "$state"
+        if [ "$state" = FINISHED ]; then
+            RESULT="complete, $requests requests in $(( (now - start) / 60 )) minutes"
+            break
+        fi
+        [ "$requests" = "$last" ] || { last=$requests; moved=$now; }
+        if [ $((now - moved)) -ge "$ASCAN_STALL" ]; then
+            RESULT="partial, stuck at ${progress}% after $requests requests"
+        elif [ $((now - start)) -ge "$limit" ]; then
+            RESULT="partial, ${progress}% in $((limit / 60)) minutes"
+        else
+            log "active scan ${progress}%, $requests requests"
+            sleep 15
+            continue
+        fi
+        # Grade what there is, and say how much that is.
+        curl -s --max-time 30 "$ZAP/JSON/ascan/action/stop/?scanId=${sid}" >/dev/null || true
+        break
+    done
+}
+
+log "Active scan against $TARGET_CAPI"
+only_attack "$STREAMS"
+attack "$ASCAN_TIMEOUT"
+ACTIVE=$RESULT
+log "Active scan: $ACTIVE"
+only_attack "(?!${STREAMS}\$).*"
+attack "$STREAM_TIMEOUT"
+STREAMED=$RESULT
+log "Active scan of the streamed answers: $STREAMED"
 
 # ── Parse, diff, verdict ────────────────────────────────────
 log "Fetching alerts"
@@ -249,6 +299,10 @@ fi
     echo "**Scanned images:** ${SCANNED//,/, }"
     echo
     echo "**Scanner:** ${SCANNER:-unknown}"
+    echo
+    echo "**Active scan:** $ACTIVE"
+    echo
+    echo "**Active scan of the streamed answers:** $STREAMED"
 } >> "$WORK/dast-summary.md"
 
 # ── Publish ─────────────────────────────────────────────────
@@ -266,6 +320,8 @@ kubectl -n "$NS" create configmap "$CM" \
     "dast/verdict=$( [ "$VERDICT" -eq 0 ] && echo pass || echo fail )" \
     "dast/scanned-images=$SCANNED" \
     "dast/scanner-image=${SCANNER:-unknown}" \
+    "dast/active-scan=$ACTIVE" \
+    "dast/active-scan-streams=$STREAMED" \
   | kubectl apply -f - >/dev/null
 
 log "Done — verdict=$( [ "$VERDICT" -eq 0 ] && echo pass || echo fail )"
