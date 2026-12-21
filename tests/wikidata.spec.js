@@ -26,8 +26,15 @@ test.describe('Wikidata on profiles', () => {
     expect(lobbyist.status()).toBe(200)
     expect((await lobbyist.json()).wikidata_qid).toBe(LOBBYIST_QID)
 
-    const item = await getHonouringRateLimit(request, `/api/wikidata/${LOBBYIST_QID}?lang=en`)
-    expect(item.status()).toBe(200)
+    // The mirror gives up on an item after 10 s and answers 503; one nobody
+    // has read since the store last started can take longer than that off
+    // disk (2026-12-19 and 12-21: 503 twice, then 13 ms). This is about the
+    // item being there, so ask until it has been read.
+    let item
+    await expect.poll(async () => {
+      item = await getHonouringRateLimit(request, `/api/wikidata/${LOBBYIST_QID}?lang=en`)
+      return item.status()
+    }, { timeout: 45_000, intervals: [1_000, 3_000] }).toBe(200)
     const body = await item.json()
     expect(body.url).toBe(`https://www.wikidata.org/wiki/${LOBBYIST_QID}`)
     // Labelled in Spanish alone: the label falls back to it, not to the id.

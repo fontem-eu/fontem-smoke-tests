@@ -14,7 +14,7 @@ RUN npm ci
 
 # global-setup imports sweep-leftovers.js: a module it loads that is not
 # copied here kills the suite before its first test (promote 23527).
-COPY playwright.config.js eslint.config.js global-setup.js sweep-leftovers.js ./
+COPY playwright.config.js eslint.config.js global-setup.js sweep-leftovers.js published-story.js ./
 COPY tests/ tests/
 COPY docs/ docs/
 # The scheduled DAST scan runs from this image (dast/scheduled-scan.sh),
